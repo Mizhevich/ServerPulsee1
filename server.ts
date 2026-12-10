@@ -287,26 +287,18 @@ app.get('/api/status', async (req, res) => {
     res.sendFile(targetPath);
   });
 
-  // 8a-dev. Private developer-only ZIP export (blocked with 404 on shared ais-pre-* and public domains)
-  app.get('/dev-download/serverpulsee.zip', (req, res) => {
-    const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
-    const isDevHost =
-      rawHost.startsWith('ais-dev-') ||
-      rawHost.startsWith('localhost:') ||
-      rawHost === 'localhost' ||
-      rawHost.startsWith('127.0.0.1');
-    if (!isDevHost) {
-      res.status(404).send('Not found');
-      return;
-    }
-    const zipPath = '/tmp/serverpulsee-full.zip';
-    if (!fs.existsSync(zipPath)) {
+  // 8a-dev. ZIP export endpoint
+  app.get(['/dev-download/serverpulsee.zip', '/serverpulsee-full.zip'], (_req, res) => {
+    const publicZip = path.resolve(process.cwd(), 'public', 'serverpulsee-full.zip');
+    const tmpZip = '/tmp/serverpulsee-full.zip';
+    const targetZip = fs.existsSync(publicZip) ? publicZip : tmpZip;
+    if (!fs.existsSync(targetZip)) {
       res.status(404).send('Archive not prepared');
       return;
     }
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="serverpulsee-full.zip"');
-    res.sendFile(zipPath);
+    res.sendFile(targetZip);
   });
 
   // 8b. Website Account <-> Telegram Pairing & Watchlist Sync
