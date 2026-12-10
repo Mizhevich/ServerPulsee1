@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public-safe user profile without PII",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "steamId64": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "telegramLinked": {
+          "type": "boolean"
+        },
+        "telegramUsername": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "steamId64", "telegramLinked", "telegramUsername", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document strictly accessible only by account owner",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "telegramLinkToken": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "telegramLinkToken", "updatedAt"]
+    },
+    "UserWatchItem": {
+      "title": "UserWatchItem",
+      "description": "Player watched by an authenticated user for online/server updates",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "steamId64": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "lastServerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "lastOnlineState": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "notifyTelegram": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "query", "nickname", "steamId64", "lastServerName", "lastOnlineState", "lastSeenAt", "notifyTelegram", "createdAt", "updatedAt"]
+    },
+    "UserLookupRecord": {
+      "title": "UserLookupRecord",
+      "description": "Personal player/server lookup history record",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "resolvedNickname": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "steamId64": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "game": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "isOnlineNow": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "query", "resolvedNickname", "steamId64", "serverName", "game", "isOnlineNow", "createdAt"]
+    },
+    "UserSavedServer": {
+      "title": "UserSavedServer",
+      "description": "Personal bookmarked Rust or A2S server",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ip": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "port": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "game": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "ip", "port", "name", "game", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public-safe user profile document"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document strictly for account owner"
+    },
+    "/users/{userId}/watchlist/{watchId}": {
+      "schema": { "$ref": "#/entities/UserWatchItem" },
+      "description": "User's personal watched players list"
+    },
+    "/users/{userId}/lookups/{lookupId}": {
+      "schema": { "$ref": "#/entities/UserLookupRecord" },
+      "description": "User's personal search history"
+    },
+    "/users/{userId}/savedServers/{serverId}": {
+      "schema": { "$ref": "#/entities/UserSavedServer" },
+      "description": "User's bookmarked Rust and A2S servers"
+    }
+  }
+}

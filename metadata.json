@@ -1,0 +1,6 @@
+{
+  "name": "ServerTrace — Telegram-бот и трекер игроков Steam",
+  "description": "Бесплатный мульти-API поиск игроков по SteamID, нику или ссылке и мониторинг игровых серверов через Steam XML/MiniProfile, GameMonitoring, A2S UDP, OpenDota и Telegram-бота.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

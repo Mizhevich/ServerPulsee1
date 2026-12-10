@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: serverpulsee
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: node server.ts
+    healthCheckPath: /api/status
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: STEAM_API_KEY
+        sync: false
+      - key: CFTOOLS_APP_ID
+        sync: false
+      - key: CFTOOLS_SECRET
+        sync: false
+      - key: FACEIT_API_KEY
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false

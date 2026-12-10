@@ -1,0 +1,187 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'steamId64', 'telegramLinked', 'telegramUsername', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'steamId64', 'telegramLinked', 'telegramUsername', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.steamId64 is string && data.steamId64.size() <= 32
+        && data.telegramLinked is bool
+        && data.telegramUsername is string && data.telegramUsername.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'telegramLinkToken', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'telegramLinkToken', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 120
+        && data.telegramLinkToken is string && data.telegramLinkToken.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchItem(data, userId, watchId) {
+      return data.keys().hasAll(['id', 'ownerId', 'query', 'nickname', 'steamId64', 'lastServerName', 'lastOnlineState', 'lastSeenAt', 'notifyTelegram', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'query', 'nickname', 'steamId64', 'lastServerName', 'lastOnlineState', 'lastSeenAt', 'notifyTelegram', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == watchId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 200
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 80
+        && data.steamId64 is string && data.steamId64.size() <= 32
+        && data.lastServerName is string && data.lastServerName.size() <= 160
+        && data.lastOnlineState is string && data.lastOnlineState.size() <= 120
+        && data.lastSeenAt is string && data.lastSeenAt.size() <= 64
+        && data.notifyTelegram is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLookupRecord(data, userId, lookupId) {
+      return data.keys().hasAll(['id', 'ownerId', 'query', 'resolvedNickname', 'steamId64', 'serverName', 'game', 'isOnlineNow', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'query', 'resolvedNickname', 'steamId64', 'serverName', 'game', 'isOnlineNow', 'createdAt'])
+        && data.id is string && data.id == lookupId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 200
+        && data.resolvedNickname is string && data.resolvedNickname.size() <= 80
+        && data.steamId64 is string && data.steamId64.size() <= 32
+        && data.serverName is string && data.serverName.size() <= 160
+        && data.game is string && data.game.size() <= 64
+        && data.isOnlineNow is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavedServer(data, userId, serverId) {
+      return data.keys().hasAll(['id', 'ownerId', 'ip', 'port', 'name', 'game', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'ip', 'port', 'name', 'game', 'createdAt'])
+        && data.id is string && data.id == serverId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ip is string && data.ip.size() >= 3 && data.ip.size() <= 64
+        && data.port is number && data.port >= 1 && data.port <= 65535
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.game is string && data.game.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function hasUserProfile(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'steamId64', 'telegramLinked', 'telegramUsername', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'info'
+          && isOwner(userId)
+          && hasUserProfile(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && docId == 'info'
+          && isOwner(userId)
+          && hasUserProfile(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'telegramLinkToken', 'updatedAt']);
+        allow delete: if isValidId(userId) && docId == 'info' && isOwner(userId);
+      }
+
+      match /watchlist/{watchId} {
+        allow get: if isValidId(userId) && isValidId(watchId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(watchId)
+          && isOwner(userId)
+          && isValidWatchItem(incoming(), userId, watchId)
+          && hasUserProfile(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(watchId)
+          && isOwner(userId)
+          && isValidWatchItem(incoming(), userId, watchId)
+          && hasUserProfile(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'steamId64', 'lastServerName', 'lastOnlineState', 'lastSeenAt', 'notifyTelegram', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(watchId) && isOwner(userId);
+      }
+
+      match /lookups/{lookupId} {
+        allow get: if isValidId(userId) && isValidId(lookupId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(lookupId)
+          && isOwner(userId)
+          && isValidLookupRecord(incoming(), userId, lookupId)
+          && hasUserProfile(userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(lookupId) && isOwner(userId);
+      }
+
+      match /savedServers/{serverId} {
+        allow get: if isValidId(userId) && isValidId(serverId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(serverId)
+          && isOwner(userId)
+          && isValidSavedServer(incoming(), userId, serverId)
+          && hasUserProfile(userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(serverId) && isOwner(userId);
+      }
+    }
+  }
+}
