@@ -24,6 +24,24 @@ export interface UserPrivateInfo {
   telegramLinkToken: string;
 }
 
+interface AuthStatusResponse {
+  envAdminConfigured: boolean;
+  adminClaimed: boolean;
+  adminBootstrapAvailable: boolean;
+}
+
+interface ServerAccountPayload {
+  uid: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: 'user' | 'admin';
+  steamId64: string;
+  telegramLinked: boolean;
+  telegramUsername: string;
+  syncToken: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
@@ -33,7 +51,17 @@ interface AuthContextValue {
   privateInfo: UserPrivateInfo | null;
   isAdmin: boolean;
   adminToken: string | null;
+  sessionToken: string | null;
+  adminBootstrapAvailable: boolean;
   signInWithGoogle: () => Promise<void>;
+  registerWithPassword: (
+    username: string,
+    password: string,
+    displayName?: string,
+    email?: string
+  ) => Promise<boolean>;
+  loginWithPassword: (login: string, password: string) => Promise<boolean>;
+  bootstrapAdminAccount: (username: string, password: string, email?: string) => Promise<boolean>;
   loginAsOwner: (login: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   saveAccountProfile: (patch: {
@@ -45,17 +73,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-const OWNER_STORAGE_KEY = 'serverpulsee_owner_session_v1';
-
-interface StoredOwnerSession {
-  adminToken: string;
-  displayName: string;
-  steamId64: string;
-  email: string;
-  syncToken: string;
-  telegramLinked: boolean;
-  telegramUsername: string;
-}
 
 function generateSyncToken(): string {
   const bytes = new Uint8Array(16);
@@ -76,26 +93,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [adminBootstrapAvailable, setAdminBootstrapAvailable] = useState(false);
 
-  const loadStoredOwnerSession = useCallback((): StoredOwnerSession | null => {
+  const refreshAuthStatus = useCallback(async () => {
     try {
-      const raw = localStorage.getItem(OWNER_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<StoredOwnerSession>;
-      if (!parsed.adminToken) return null;
-      return {
-        adminToken: String(parsed.adminToken),
-        displayName: String(parsed.displayName || 'Flade2 (Владелец)'),
-        steamId64: String(parsed.steamId64 || ''),
-        email: String(parsed.email || 'owner@serverpulsee'),
-        syncToken: String(parsed.syncToken || 'owner_flade2_master_sync_token'),
-        telegramLinked: Boolean(parsed.telegramLinked),
-        telegramUsername: String(parsed.telegramUsername || ''),
-      };
+      const res = await fetch('/api/auth/status');
+      if (res.ok) {
+        const data = (await res.json()) as Partial<AuthStatusResponse>;
+        setAdminBootstrapAvailable(Boolean(data.adminBootstrapAvailable));
+      }
     } catch {
-      return null;
+      // Ignore transient fetch errors
     }
   }, []);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
+
+  const applyServerAccountSession = useCallback(
+    (token: string, account: ServerAccountPayload, isAdminRole: boolean) => {
+      setSessionToken(token);
+      setIsAdmin(isAdminRole);
+      setAdminToken(isAdminRole ? token : null);
+      setProfile({
+        uid: account.uid,
+        displayName: account.displayName,
+        steamId64: account.steamId64 || '',
+        telegramLinked: Boolean(account.telegramLinked),
+        telegramUsername: account.telegramUsername || '',
+      });
+      setPrivateInfo({
+        uid: account.uid,
+        email: account.email || account.username,
+        telegramLinkToken: account.syncToken || generateSyncToken(),
+      });
+    },
+    []
+  );
 
   const ensureUserAccountDocs = useCallback(async (firebaseUser: User) => {
     const uid = sanitizeId(firebaseUser.uid);
@@ -117,6 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (adminData.adminToken) {
           setIsAdmin(true);
           setAdminToken(adminData.adminToken);
+          setSessionToken(adminData.adminToken);
         } else {
           setIsAdmin(false);
           setAdminToken(null);
@@ -217,34 +254,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             err instanceof Error ? err.message : 'Не удалось загрузить профиль аккаунта'
           );
         }
-      } else {
-        const storedOwner = loadStoredOwnerSession();
-        if (storedOwner) {
-          setIsAdmin(true);
-          setAdminToken(storedOwner.adminToken);
-          setProfile({
-            uid: 'owner_flade2',
-            displayName: storedOwner.displayName,
-            steamId64: storedOwner.steamId64,
-            telegramLinked: storedOwner.telegramLinked,
-            telegramUsername: storedOwner.telegramUsername,
-          });
-          setPrivateInfo({
-            uid: 'owner_flade2',
-            email: storedOwner.email,
-            telegramLinkToken: storedOwner.syncToken,
-          });
-        } else {
-          setIsAdmin(false);
-          setAdminToken(null);
-          setProfile(null);
-          setPrivateInfo(null);
-        }
       }
       setAuthReady(true);
     });
     return unsubscribe;
-  }, [ensureUserAccountDocs, loadStoredOwnerSession]);
+  }, [ensureUserAccountDocs]);
 
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
@@ -256,7 +270,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (msg.includes('unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setAuthError(
-          `Домен "${host}" ещё не разрешён в Firebase Auth. Добавьте его в Firebase Console → Authentication → Settings → Authorized domains.`
+          `Домен "${host}" ещё не разрешён в Firebase Auth. Добавьте его в Firebase Console → Authentication → Settings → Authorized domains, либо войдите по логину и паролю.`
         );
       } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError(msg);
@@ -266,66 +280,166 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const loginAsOwner = useCallback(async (login: string, password: string): Promise<boolean> => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ login, password }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        adminToken?: string;
-        ownerProfile?: {
-          uid: string;
-          displayName: string;
-          email: string;
-          syncToken: string;
+  const registerWithPassword = useCallback(
+    async (
+      username: string,
+      password: string,
+      displayName?: string,
+      email?: string
+    ): Promise<boolean> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password, displayName, email }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          isAdmin?: boolean;
+          account?: ServerAccountPayload;
+          error?: string;
         };
-        error?: string;
-      };
-      if (!res.ok || !data.adminToken || !data.ownerProfile) {
-        setAuthError(data.error ?? 'Неверный логин или ключ владельца.');
+        if (!res.ok || !data.token || !data.account) {
+          setAuthError(data.error ?? 'Не удалось создать аккаунт.');
+          return false;
+        }
+        applyServerAccountSession(data.token, data.account, Boolean(data.isAdmin));
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Ошибка регистрации');
         return false;
+      } finally {
+        setSigningIn(false);
       }
-      const session: StoredOwnerSession = {
-        adminToken: data.adminToken,
-        displayName: data.ownerProfile.displayName,
-        steamId64: '',
-        email: data.ownerProfile.email,
-        syncToken: data.ownerProfile.syncToken,
-        telegramLinked: false,
-        telegramUsername: '',
-      };
-      localStorage.setItem(OWNER_STORAGE_KEY, JSON.stringify(session));
-      setIsAdmin(true);
-      setAdminToken(session.adminToken);
-      setProfile({
-        uid: data.ownerProfile.uid,
-        displayName: session.displayName,
-        steamId64: session.steamId64,
-        telegramLinked: false,
-        telegramUsername: '',
-      });
-      setPrivateInfo({
-        uid: data.ownerProfile.uid,
-        email: session.email,
-        telegramLinkToken: session.syncToken,
-      });
-      return true;
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Ошибка входа администратора');
-      return false;
-    } finally {
-      setSigningIn(false);
-    }
-  }, []);
+    },
+    [applyServerAccountSession]
+  );
+
+  const loginWithPassword = useCallback(
+    async (login: string, password: string): Promise<boolean> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ login, password }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          isAdmin?: boolean;
+          account?: ServerAccountPayload;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.account) {
+          setAuthError(data.error ?? 'Неверный логин или пароль.');
+          return false;
+        }
+        applyServerAccountSession(data.token, data.account, Boolean(data.isAdmin));
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Ошибка входа');
+        return false;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyServerAccountSession]
+  );
+
+  const bootstrapAdminAccount = useCallback(
+    async (username: string, password: string, email?: string): Promise<boolean> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/admin-bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password, email }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          isAdmin?: boolean;
+          account?: ServerAccountPayload;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.account) {
+          setAuthError(data.error ?? 'Не удалось создать учётку администратора.');
+          await refreshAuthStatus();
+          return false;
+        }
+        applyServerAccountSession(data.token, data.account, true);
+        setAdminBootstrapAvailable(false);
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Ошибка создания администратора');
+        return false;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyServerAccountSession, refreshAuthStatus]
+  );
+
+  const loginAsOwner = useCallback(
+    async (login: string, password: string): Promise<boolean> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ login, password }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          adminToken?: string;
+          ownerProfile?: {
+            uid: string;
+            displayName: string;
+            email: string;
+            syncToken: string;
+          };
+          error?: string;
+        };
+        if (!res.ok || !data.adminToken || !data.ownerProfile) {
+          setAuthError(data.error ?? 'Неверный логин или пароль администратора.');
+          return false;
+        }
+        setSessionToken(data.adminToken);
+        setIsAdmin(true);
+        setAdminToken(data.adminToken);
+        setProfile({
+          uid: data.ownerProfile.uid,
+          displayName: data.ownerProfile.displayName,
+          steamId64: '',
+          telegramLinked: false,
+          telegramUsername: '',
+        });
+        setPrivateInfo({
+          uid: data.ownerProfile.uid,
+          email: data.ownerProfile.email,
+          telegramLinkToken: data.ownerProfile.syncToken,
+        });
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Ошибка входа администратора');
+        return false;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    []
+  );
 
   const logout = useCallback(async () => {
     setAuthError(null);
-    localStorage.removeItem(OWNER_STORAGE_KEY);
+    setSessionToken(null);
     setIsAdmin(false);
     setAdminToken(null);
     setProfile(null);
@@ -333,7 +447,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (user) {
       await signOut(auth);
     }
-  }, [user]);
+    void refreshAuthStatus();
+  }, [refreshAuthStatus, user]);
 
   const saveAccountProfile = useCallback(
     async (patch: {
@@ -343,22 +458,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       telegramUsername?: string;
     }) => {
       if (!profile) return;
-      const nextDisplayName = (patch.displayName ?? profile.displayName).trim().slice(0, 60) || 'Игрок';
+      const nextDisplayName =
+        (patch.displayName ?? profile.displayName).trim().slice(0, 60) || 'Игрок';
       const nextSteamId64 = (patch.steamId64 ?? profile.steamId64).trim().slice(0, 32);
       const nextTgLinked = patch.telegramLinked ?? profile.telegramLinked;
       const nextTgUsername = (patch.telegramUsername ?? profile.telegramUsername).trim().slice(0, 64);
 
-      if (!user && isAdmin) {
-        const stored = loadStoredOwnerSession();
-        if (stored) {
-          const updated: StoredOwnerSession = {
-            ...stored,
-            displayName: nextDisplayName,
-            steamId64: nextSteamId64,
-            telegramLinked: nextTgLinked,
-            telegramUsername: nextTgUsername,
-          };
-          localStorage.setItem(OWNER_STORAGE_KEY, JSON.stringify(updated));
+      if (!user) {
+        if (sessionToken) {
+          try {
+            await fetch('/api/auth/profile', {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${sessionToken}`,
+              },
+              body: JSON.stringify({
+                displayName: nextDisplayName,
+                steamId64: nextSteamId64,
+                telegramLinked: nextTgLinked,
+                telegramUsername: nextTgUsername,
+              }),
+            });
+          } catch {
+            // Keep local state updated
+          }
         }
         setProfile({
           uid: profile.uid,
@@ -370,7 +494,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (!user) return;
       const uid = sanitizeId(user.uid);
       const profileRef = doc(db, 'users', uid);
 
@@ -393,7 +516,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     },
-    [isAdmin, loadStoredOwnerSession, profile, user]
+    [profile, sessionToken, user]
   );
 
   return (
@@ -407,7 +530,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         privateInfo,
         isAdmin,
         adminToken,
+        sessionToken,
+        adminBootstrapAvailable,
         signInWithGoogle,
+        registerWithPassword,
+        loginWithPassword,
+        bootstrapAdminAccount,
         loginAsOwner,
         logout,
         saveAccountProfile,
@@ -425,4 +553,3 @@ export function useAuth(): AuthContextValue {
   }
   return ctx;
 }
-

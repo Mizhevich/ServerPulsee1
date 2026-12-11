@@ -56,14 +56,24 @@ export function AccountView({
     privateInfo,
     isAdmin,
     adminToken,
+    adminBootstrapAvailable,
     signInWithGoogle,
+    registerWithPassword,
+    loginWithPassword,
+    bootstrapAdminAccount,
     loginAsOwner,
     logout,
     saveAccountProfile,
   } = useAuth();
 
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [userLoginInput, setUserLoginInput] = useState('');
+  const [userPasswordInput, setUserPasswordInput] = useState('');
+  const [userDisplayNameInput, setUserDisplayNameInput] = useState('');
+
   const [ownerLoginInput, setOwnerLoginInput] = useState('Flade2');
   const [ownerKeyInput, setOwnerKeyInput] = useState('');
+  const [ownerEmailInput, setOwnerEmailInput] = useState('undone655@gmail.com');
 
   const [displayName, setDisplayName] = useState('');
   const [steamId64, setSteamId64] = useState('');
@@ -119,7 +129,10 @@ export function AccountView({
     if (!isAdmin || !adminToken) return;
     try {
       const res = await fetch('/api/admin/overview', {
-        headers: { 'x-admin-token': adminToken },
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'x-admin-token': adminToken,
+        },
       });
       if (res.ok) {
         const data = await res.json();
@@ -138,10 +151,32 @@ export function AccountView({
     }
   }, [adminToken, isAdmin, loadAdminOverview]);
 
+  const handleUserPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userLoginInput.trim() || !userPasswordInput) return;
+    if (authMode === 'register') {
+      await registerWithPassword(
+        userLoginInput.trim(),
+        userPasswordInput,
+        userDisplayNameInput.trim() || undefined
+      );
+    } else {
+      await loginWithPassword(userLoginInput.trim(), userPasswordInput);
+    }
+  };
+
   const handleOwnerLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ownerKeyInput.trim()) return;
-    await loginAsOwner(ownerLoginInput.trim(), ownerKeyInput.trim());
+    if (adminBootstrapAvailable) {
+      await bootstrapAdminAccount(
+        ownerLoginInput.trim(),
+        ownerKeyInput,
+        ownerEmailInput.trim() || undefined
+      );
+    } else {
+      await loginAsOwner(ownerLoginInput.trim(), ownerKeyInput);
+    }
   };
 
   const handleAdminPost = async (endpoint: string, label: string, body?: Record<string, unknown>) => {
@@ -153,6 +188,7 @@ export function AccountView({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
           'x-admin-token': adminToken,
         },
         body: body ? JSON.stringify(body) : undefined,
@@ -172,7 +208,10 @@ export function AccountView({
     try {
       const res = await fetch(`/api/admin/watchlist/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { 'x-admin-token': adminToken },
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'x-admin-token': adminToken,
+        },
       });
       if (res.ok) {
         await loadAdminOverview();
@@ -189,7 +228,10 @@ export function AccountView({
     try {
       const res = await fetch('/api/admin/test-apis', {
         method: 'POST',
-        headers: { 'x-admin-token': adminToken },
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'x-admin-token': adminToken,
+        },
       });
       if (res.ok) {
         const data = (await res.json()) as {
@@ -377,58 +419,161 @@ export function AccountView({
 
   if (!profile) {
     return (
-      <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 bg-slate-900/70 border border-slate-800 rounded-xl p-8">
-          <div className="w-12 h-12 rounded-xl bg-sky-600/15 border border-sky-500/30 flex items-center justify-center mb-5">
-            <UserCheck className="w-6 h-6 text-sky-400" />
-          </div>
-          <h1 className="text-2xl font-semibold text-slate-100">
-            Создать личный аккаунт ServerPulsee
-          </h1>
-          <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-            Войдите через Google за один клик, чтобы автоматически создать персональный профиль и
-            синхронизировать список отслеживаемых игроков, историю проверок и избранные серверы
-            Rust между сайтом и Telegram-ботом.
-          </p>
+      <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Standard User Login / Registration + Google OAuth */}
+        <section className="lg:col-span-7 bg-slate-900/70 border border-slate-800 rounded-xl p-7 space-y-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-sky-600/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+                <UserCheck className="w-5 h-5 text-sky-400" />
+              </div>
+              <div>
+                <h1 className="text-xl font-semibold text-slate-100">Аккаунт ServerPulsee</h1>
+                <p className="text-xs text-slate-400">
+                  Вход через Google или регистрация по логину и паролю
+                </p>
+              </div>
+            </div>
 
-          <ul className="mt-5 space-y-2 text-xs text-slate-300">
-            <li>• Персональный список наблюдения с пуш-уведомлениями в Telegram</li>
-            <li>• Облачная история всех ваших проверок по SteamID, нику и IP</li>
-            <li>• Избранные серверы Rust и Valve A2S с быстрым подключением</li>
-          </ul>
+            <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-1">
+              <button
+                type="button"
+                onClick={() => setAuthMode('login')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  authMode === 'login'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Вход
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('register')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  authMode === 'register'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Регистрация
+              </button>
+            </div>
+          </div>
 
           {authError && (
-            <div className="mt-4 p-3 rounded-lg bg-red-950/40 border border-red-900/70 text-xs text-red-200">
+            <div className="p-3 rounded-lg bg-red-950/40 border border-red-900/70 text-xs text-red-200">
               {authError}
             </div>
           )}
+
+          <form onSubmit={handleUserPasswordSubmit} className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                {authMode === 'register' ? 'Придумайте логин (латиница / цифры)' : 'Логин или email'}
+              </label>
+              <input
+                type="text"
+                required
+                value={userLoginInput}
+                onChange={(e) => setUserLoginInput(e.target.value)}
+                placeholder={authMode === 'register' ? 'например: player_rust' : 'Ваш логин'}
+                className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+
+            {authMode === 'register' && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Отображаемый ник (необязательно)
+                </label>
+                <input
+                  type="text"
+                  value={userDisplayNameInput}
+                  onChange={(e) => setUserDisplayNameInput(e.target.value)}
+                  placeholder="Ваш игровой ник"
+                  className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Пароль</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={userPasswordInput}
+                onChange={(e) => setUserPasswordInput(e.target.value)}
+                placeholder="Минимум 6 символов"
+                className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn || !userLoginInput.trim() || !userPasswordInput}
+              className="w-full h-10 px-5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>
+                {signingIn
+                  ? 'Подождите...'
+                  : authMode === 'register'
+                    ? 'Создать аккаунт по логину и паролю'
+                    : 'Войти по логину и паролю'}
+              </span>
+            </button>
+          </form>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-800" />
+            <span className="shrink-0 mx-3 text-[11px] uppercase tracking-wider text-slate-500">
+              или через Google
+            </span>
+            <div className="flex-grow border-t border-slate-800" />
+          </div>
 
           <button
             type="button"
             disabled={signingIn}
             onClick={() => void signInWithGoogle()}
-            className="mt-6 h-11 px-6 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2.5 transition-colors cursor-pointer"
+            className="w-full h-10 px-5 bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 text-slate-100 text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
           >
-            <LogIn className="w-4 h-4" />
-            <span>{signingIn ? 'Вход...' : 'Создать аккаунт / Войти через Google'}</span>
+            <LogIn className="w-4 h-4 text-sky-400" />
+            <span>{signingIn ? 'Вход...' : 'Войти через Google (почта)'}</span>
           </button>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Почты <span className="font-mono text-slate-400">undone655@gmail.com</span> и{' '}
+            <span className="font-mono text-slate-400">migosasha97@gmail.com</span> автоматически
+            получают права администратора при входе через Google.
+          </p>
         </section>
 
-        {/* Owner / Admin Direct Login Card */}
+        {/* Owner / Admin Setup or Login Card */}
         <section className="lg:col-span-5 bg-slate-900/70 border border-amber-500/30 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
               <KeyRound className="w-4 h-4 text-amber-400" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-100">Вход для владельца</h2>
-              <p className="text-xs text-slate-400">Доступ к админ-панели и управлению сервером</p>
+              <h2 className="text-base font-semibold text-slate-100">
+                {adminBootstrapAvailable
+                  ? 'Создать учётку администратора'
+                  : 'Вход администратора'}
+              </h2>
+              <p className="text-xs text-slate-400">
+                {adminBootstrapAvailable
+                  ? 'Первичная настройка: задайте свой логин и пароль админа (1 раз)'
+                  : 'Доступ к панели управления, статусу всех API и Telegram-боту'}
+              </p>
             </div>
           </div>
 
           <form onSubmit={handleOwnerLoginSubmit} className="space-y-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Логин владельца</label>
+              <label className="block text-xs text-slate-400 mb-1">Логин администратора</label>
               <input
                 type="text"
                 required
@@ -438,24 +583,52 @@ export function AccountView({
                 className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               />
             </div>
+
+            {adminBootstrapAvailable && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Почта администратора</label>
+                <input
+                  type="email"
+                  value={ownerEmailInput}
+                  onChange={(e) => setOwnerEmailInput(e.target.value)}
+                  placeholder="undone655@gmail.com"
+                  className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Секретный ключ владельца</label>
+              <label className="block text-xs text-slate-400 mb-1">
+                {adminBootstrapAvailable
+                  ? 'Задайте пароль администратора (от 8 символов)'
+                  : 'Пароль администратора / ADMIN_KEY'}
+              </label>
               <input
                 type="password"
                 required
+                minLength={adminBootstrapAvailable ? 8 : 6}
                 value={ownerKeyInput}
                 onChange={(e) => setOwnerKeyInput(e.target.value)}
-                placeholder="Ваш секретный ключ..."
+                placeholder={
+                  adminBootstrapAvailable ? 'Придумайте надёжный пароль...' : 'Ваш пароль админа...'
+                }
                 className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-500"
               />
             </div>
+
             <button
               type="submit"
               disabled={signingIn || !ownerKeyInput.trim()}
               className="w-full h-10 px-4 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-medium rounded-lg inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <ShieldCheck className="w-4 h-4" />
-              <span>{signingIn ? 'Проверка...' : 'Войти как Администратор'}</span>
+              <span>
+                {signingIn
+                  ? 'Проверка...'
+                  : adminBootstrapAvailable
+                    ? 'Создать админа и войти'
+                    : 'Войти как Администратор'}
+              </span>
             </button>
           </form>
         </section>

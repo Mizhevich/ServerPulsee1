@@ -27,11 +27,29 @@ export interface TelegramLinkRecord {
   pendingWatchlist: SyncedAccountWatchItem[];
 }
 
+export interface StoredAccountRecord {
+  uid: string;
+  username: string;
+  usernameLower: string;
+  displayName: string;
+  email: string;
+  role: 'user' | 'admin';
+  passwordSalt: string;
+  passwordHash: string;
+  steamId64: string;
+  telegramLinked: boolean;
+  telegramUsername: string;
+  telegramLinkToken: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface TrackerStoreData {
   monitoredServers: MonitoredServerEntry[];
   sightings: SightingEntry[];
   watchlist: WatchlistEntry[];
   telegramLinks: TelegramLinkRecord[];
+  accounts: StoredAccountRecord[];
   totalLookups: number;
   recentQueries: Array<{
     query: string;
@@ -53,6 +71,7 @@ const DEFAULT_STORE: TrackerStoreData = {
   sightings: [],
   watchlist: [],
   telegramLinks: [],
+  accounts: [],
   totalLookups: 0,
   recentQueries: [],
 };
@@ -88,6 +107,7 @@ function ensureStoreLoaded(): TrackerStoreData {
               pendingWatchlist: Array.isArray(l.pendingWatchlist) ? l.pendingWatchlist : [],
             }))
           : [],
+        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
         totalLookups: typeof parsed.totalLookups === 'number' ? parsed.totalLookups : 0,
         recentQueries: Array.isArray(parsed.recentQueries) ? parsed.recentQueries : [],
       };
@@ -483,4 +503,57 @@ export function removeOfflineMonitoredServers(): number {
   }
   return removed;
 }
+
+export function findStoredAccountByUsername(username: string): StoredAccountRecord | undefined {
+  const store = ensureStoreLoaded();
+  const norm = username.trim().toLowerCase();
+  return store.accounts.find((a) => a.usernameLower === norm || (a.email && a.email.toLowerCase() === norm));
+}
+
+export function findStoredAccountById(uid: string): StoredAccountRecord | undefined {
+  const store = ensureStoreLoaded();
+  return store.accounts.find((a) => a.uid === uid);
+}
+
+export function hasStoredAdminAccount(): boolean {
+  const store = ensureStoreLoaded();
+  return store.accounts.some((a) => a.role === 'admin');
+}
+
+export function createStoredAccount(record: StoredAccountRecord): StoredAccountRecord {
+  const store = ensureStoreLoaded();
+  store.accounts.push(record);
+  persistStore();
+  return record;
+}
+
+export function updateStoredAccountProfile(
+  uid: string,
+  patch: {
+    displayName?: string;
+    steamId64?: string;
+    telegramLinked?: boolean;
+    telegramUsername?: string;
+  }
+): StoredAccountRecord | null {
+  const store = ensureStoreLoaded();
+  const existing = store.accounts.find((a) => a.uid === uid);
+  if (!existing) return null;
+  if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
+    existing.displayName = patch.displayName.trim().slice(0, 60);
+  }
+  if (typeof patch.steamId64 === 'string') {
+    existing.steamId64 = patch.steamId64.trim().slice(0, 32);
+  }
+  if (typeof patch.telegramLinked === 'boolean') {
+    existing.telegramLinked = patch.telegramLinked;
+  }
+  if (typeof patch.telegramUsername === 'string') {
+    existing.telegramUsername = patch.telegramUsername.trim().slice(0, 64);
+  }
+  existing.updatedAt = new Date().toISOString();
+  persistStore();
+  return existing;
+}
+
 

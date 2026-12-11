@@ -29,13 +29,18 @@ import {
   clearAllSightings,
   clearRecentQueries,
   createOrGetTelegramPairing,
+  createStoredAccount,
+  findStoredAccountByUsername,
   getStoreSnapshot,
   getTelegramPairingByToken,
+  hasStoredAdminAccount,
   removeMonitoredServer,
   removeOfflineMonitoredServers,
   removeWatchlistItem,
   syncUserWatchlistToTelegram,
   unlinkTelegramByChatId,
+  updateStoredAccountProfile,
+  type StoredAccountRecord,
 } from './server/store/trackerStore.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -229,62 +234,134 @@ app.get('/api/status', async (req, res) => {
     res.json({ items: [] });
   });
 
-  // Admin authentication helper (no hardcoded credentials; uses runtime env/secrets or generated local owner key)
-  const ADMIN_KEY_FILE = path.resolve(process.cwd(), 'data', 'admin-owner-key.txt');
-  const ADMIN_EMAIL_FILE = path.resolve(process.cwd(), 'data', 'admin-owner-email.txt');
+  // Authentication & session signing (env secrets + in-memory random fallback; no hardcoded credentials or plaintext key files)
+  const RUNTIME_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+  const BUILTIN_ADMIN_EMAILS = ['undone655@gmail.com', 'migosasha97@gmail.com'];
+  const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-  function ensureLocalOwnerKey(): string {
-    try {
-      const dataDir = path.dirname(ADMIN_KEY_FILE);
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
-      if (fs.existsSync(ADMIN_KEY_FILE)) {
-        const existing = fs.readFileSync(ADMIN_KEY_FILE, 'utf-8').trim();
-        if (existing.length >= 8) return existing;
-      }
-      const generated = crypto.randomBytes(8).toString('hex');
-      fs.writeFileSync(ADMIN_KEY_FILE, generated, 'utf-8');
-      return generated;
-    } catch {
-      return process.env.ADMIN_KEY?.trim() || crypto.randomBytes(8).toString('hex');
-    }
+  interface SessionTokenPayload {
+    uid: string;
+    role: 'user' | 'admin';
+    username: string;
+    exp: number;
   }
 
-  function getValidAdminKeys(): string[] {
-    const keys: string[] = [];
-    const envKey = process.env.ADMIN_KEY?.trim();
-    if (envKey) keys.push(envKey);
-    const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    if (tgToken && tgToken.length >= 20) {
-      keys.push(tgToken.slice(-10));
-      keys.push(tgToken);
-    }
-    const localKey = ensureLocalOwnerKey();
-    if (localKey) keys.push(localKey);
-    return keys;
-  }
-
-  function createAdminSessionToken(): string {
-    const primarySecret =
+  function getSessionSigningSecret(): string {
+    return (
+      process.env.SESSION_SECRET?.trim() ||
       process.env.ADMIN_KEY?.trim() ||
       process.env.TELEGRAM_BOT_TOKEN?.trim() ||
-      ensureLocalOwnerKey();
-    return crypto
-      .createHmac('sha256', primarySecret)
-      .update('serverpulsee_owner_session_v1')
-      .digest('hex');
+      RUNTIME_SESSION_SECRET
+    );
+  }
+
+  function createSignedSessionToken(payload: Omit<SessionTokenPayload, 'exp'>): string {
+    const body: SessionTokenPayload = {
+      ...payload,
+      exp: Date.now() + SESSION_TTL_MS,
+    };
+    const encoded = Buffer.from(JSON.stringify(body), 'utf-8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', getSessionSigningSecret())
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifySignedSessionToken(token: string): SessionTokenPayload | null {
+    const trimmed = token.trim();
+    const dotIdx = trimmed.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const encoded = trimmed.slice(0, dotIdx);
+    const sig = trimmed.slice(dotIdx + 1);
+    if (!encoded || !sig) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSigningSecret())
+      .update(encoded)
+      .digest('base64url');
+
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(encoded, 'base64url').toString('utf-8')
+      ) as Partial<SessionTokenPayload>;
+      if (
+        typeof parsed.uid !== 'string' ||
+        (parsed.role !== 'user' && parsed.role !== 'admin') ||
+        typeof parsed.username !== 'string' ||
+        typeof parsed.exp !== 'number' ||
+        parsed.exp < Date.now()
+      ) {
+        return null;
+      }
+      return {
+        uid: parsed.uid,
+        role: parsed.role,
+        username: parsed.username,
+        exp: parsed.exp,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function extractRequestSession(req: express.Request): SessionTokenPayload | null {
+    const authHeader = (req.header('authorization') || '').trim();
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      const bearerSession = verifySignedSessionToken(authHeader.slice(7));
+      if (bearerSession) return bearerSession;
+    }
+    const adminHeader = (req.header('x-admin-token') || '').trim();
+    if (adminHeader) {
+      return verifySignedSessionToken(adminHeader);
+    }
+    return null;
   }
 
   function isRequestAdmin(req: express.Request): boolean {
-    const token = (req.header('x-admin-token') || '').trim();
-    if (!token) return false;
-    const expected = createAdminSessionToken();
-    if (token.length !== expected.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+    const session = extractRequestSession(req);
+    return Boolean(session && session.role === 'admin');
   }
 
-  const BUILTIN_ADMIN_EMAILS = ['undone655@gmail.com', 'migosasha97@gmail.com'];
+  function hashPassword(password: string): { salt: string; hash: string } {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+    return { salt, hash };
+  }
+
+  function verifyPassword(password: string, salt: string, storedHash: string): boolean {
+    if (!password || !salt || !storedHash) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(storedHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+
+  function timingSafeStringMatch(input: string, secret: string): boolean {
+    const a = crypto.createHash('sha256').update(input).digest();
+    const b = crypto.createHash('sha256').update(secret).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function serializeAccountForClient(account: StoredAccountRecord) {
+    return {
+      uid: account.uid,
+      username: account.username,
+      displayName: account.displayName,
+      email: account.email,
+      role: account.role,
+      steamId64: account.steamId64,
+      telegramLinked: account.telegramLinked,
+      telegramUsername: account.telegramUsername,
+      syncToken: account.telegramLinkToken,
+    };
+  }
 
   function getFirebaseWebApiKey(): string | null {
     if (process.env.FIREBASE_API_KEY?.trim()) {
@@ -310,18 +387,6 @@ app.get('/api/status', async (req, res) => {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
     for (const email of fromEnv) allowed.add(email);
-    try {
-      if (fs.existsSync(ADMIN_EMAIL_FILE)) {
-        const fileEmails = fs
-          .readFileSync(ADMIN_EMAIL_FILE, 'utf-8')
-          .split(/[\r\n,\s;]+/)
-          .map((s) => s.trim().toLowerCase())
-          .filter(Boolean);
-        for (const email of fileEmails) allowed.add(email);
-      }
-    } catch {
-      // Ignore file read errors
-    }
     return allowed;
   }
 
@@ -388,9 +453,233 @@ app.get('/api/status', async (req, res) => {
     return null;
   }
 
+  function isValidUsername(raw: string): boolean {
+    return /^[a-zA-Z0-9_.-]{3,32}$/.test(raw);
+  }
+
+  // Auth status (indicates whether first-run admin setup form should be shown)
+  app.get('/api/auth/status', (_req, res) => {
+    const envAdminConfigured = Boolean(process.env.ADMIN_KEY?.trim());
+    const adminClaimed = hasStoredAdminAccount();
+    res.json({
+      envAdminConfigured,
+      adminClaimed,
+      adminBootstrapAvailable: !envAdminConfigured && !adminClaimed,
+    });
+  });
+
+  // One-time atomic first-run admin setup/claim route (locks itself once claimed or when ADMIN_KEY env is set)
+  app.post('/api/auth/admin-bootstrap', (req, res) => {
+    if (process.env.ADMIN_KEY?.trim()) {
+      res.status(409).json({
+        error: 'Пароль администратора уже задан через переменную окружения ADMIN_KEY.',
+      });
+      return;
+    }
+    if (hasStoredAdminAccount()) {
+      res.status(409).json({
+        error: 'Учётная запись администратора уже создана. Войдите по логину и паролю.',
+      });
+      return;
+    }
+
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const email =
+      typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : 'undone655@gmail.com';
+
+    if (!isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Логин должен содержать от 3 до 32 символов (латиница, цифры, _ . -).',
+      });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Пароль администратора должен быть от 8 до 128 символов.' });
+      return;
+    }
+    if (findStoredAccountByUsername(username)) {
+      res.status(409).json({ error: 'Этот логин уже занят.' });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const now = new Date().toISOString();
+    const record = createStoredAccount({
+      uid: `admin_${crypto.randomBytes(6).toString('hex')}`,
+      username,
+      usernameLower: username.toLowerCase(),
+      displayName: `${username} (Админ)`,
+      email,
+      role: 'admin',
+      passwordSalt: salt,
+      passwordHash: hash,
+      steamId64: '',
+      telegramLinked: false,
+      telegramUsername: '',
+      telegramLinkToken: crypto.randomBytes(16).toString('hex'),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const token = createSignedSessionToken({
+      uid: record.uid,
+      role: 'admin',
+      username: record.username,
+    });
+
+    res.status(201).json({
+      ok: true,
+      token,
+      adminToken: token,
+      isAdmin: true,
+      account: serializeAccountForClient(record),
+    });
+  });
+
+  // Standard user registration by username + password (always role: 'user')
+  app.post('/api/auth/register', (req, res) => {
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayName =
+      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+        ? req.body.displayName.trim().slice(0, 60)
+        : username;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : '';
+
+    if (!isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Логин должен содержать от 3 до 32 символов (латиница, цифры, _ . -).',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Пароль должен содержать от 6 до 128 символов.' });
+      return;
+    }
+    if (findStoredAccountByUsername(username)) {
+      res.status(409).json({ error: 'Пользователь с таким логином уже зарегистрирован.' });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const now = new Date().toISOString();
+    const record = createStoredAccount({
+      uid: `usr_${crypto.randomBytes(6).toString('hex')}`,
+      username,
+      usernameLower: username.toLowerCase(),
+      displayName,
+      email,
+      role: 'user',
+      passwordSalt: salt,
+      passwordHash: hash,
+      steamId64: '',
+      telegramLinked: false,
+      telegramUsername: '',
+      telegramLinkToken: crypto.randomBytes(16).toString('hex'),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const token = createSignedSessionToken({
+      uid: record.uid,
+      role: 'user',
+      username: record.username,
+    });
+
+    res.status(201).json({
+      ok: true,
+      token,
+      isAdmin: false,
+      account: serializeAccountForClient(record),
+    });
+  });
+
+  // Standard & admin login by username/email + password
+  app.post('/api/auth/login', (req, res) => {
+    const login = typeof req.body?.login === 'string' ? req.body.login.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!login || !password) {
+      res.status(400).json({ error: 'Введите логин и пароль.' });
+      return;
+    }
+
+    // Configured ADMIN_KEY environment variable always overrides fallback admin credentials
+    const envAdminKey = process.env.ADMIN_KEY?.trim();
+    const adminAliases = new Set(['flade2', 'admin', 'flade_admin', 'mizhevich', 'undone655@gmail.com', 'migosasha97@gmail.com']);
+    if (envAdminKey && adminAliases.has(login.toLowerCase()) && timingSafeStringMatch(password, envAdminKey)) {
+      const token = createSignedSessionToken({
+        uid: 'owner_flade2',
+        role: 'admin',
+        username: login,
+      });
+      res.json({
+        ok: true,
+        token,
+        adminToken: token,
+        isAdmin: true,
+        account: {
+          uid: 'owner_flade2',
+          username: login,
+          displayName: 'Flade2 (Админ)',
+          email: 'undone655@gmail.com',
+          role: 'admin',
+          steamId64: '',
+          telegramLinked: false,
+          telegramUsername: '',
+          syncToken: 'owner_flade2_master_sync_token',
+        },
+      });
+      return;
+    }
+
+    const stored = findStoredAccountByUsername(login);
+    if (!stored || !verifyPassword(password, stored.passwordSalt, stored.passwordHash)) {
+      res.status(401).json({ error: 'Неверный логин или пароль.' });
+      return;
+    }
+
+    const token = createSignedSessionToken({
+      uid: stored.uid,
+      role: stored.role,
+      username: stored.username,
+    });
+
+    res.json({
+      ok: true,
+      token,
+      adminToken: stored.role === 'admin' ? token : null,
+      isAdmin: stored.role === 'admin',
+      account: serializeAccountForClient(stored),
+    });
+  });
+
+  // Update authenticated username/password account profile
+  app.patch('/api/auth/profile', (req, res) => {
+    const session = extractRequestSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Требуется авторизация.' });
+      return;
+    }
+    const updated = updateStoredAccountProfile(session.uid, {
+      displayName: typeof req.body?.displayName === 'string' ? req.body.displayName : undefined,
+      steamId64: typeof req.body?.steamId64 === 'string' ? req.body.steamId64 : undefined,
+      telegramLinked:
+        typeof req.body?.telegramLinked === 'boolean' ? req.body.telegramLinked : undefined,
+      telegramUsername:
+        typeof req.body?.telegramUsername === 'string' ? req.body.telegramUsername : undefined,
+    });
+    if (!updated) {
+      res.json({ ok: true });
+      return;
+    }
+    res.json({ ok: true, account: serializeAccountForClient(updated) });
+  });
+
   app.post('/api/admin/login', async (req, res) => {
-    const login = typeof req.body?.login === 'string' ? req.body.login.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const login = typeof req.body?.login === 'string' ? req.body.login.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
 
     // Option 1: Verified Firebase / Google ID token for allowed admin emails
@@ -398,9 +687,14 @@ app.get('/api/status', async (req, res) => {
       const verified = await verifyGoogleOrFirebaseIdToken(idToken);
       const allowedEmails = getAllowedAdminEmails();
       if (verified && allowedEmails.has(verified.email)) {
+        const token = createSignedSessionToken({
+          uid: verified.uid,
+          role: 'admin',
+          username: verified.email,
+        });
         res.json({
           ok: true,
-          adminToken: createAdminSessionToken(),
+          adminToken: token,
           ownerProfile: {
             uid: verified.uid,
             displayName: `${verified.displayName} (Админ)`,
@@ -416,28 +710,51 @@ app.get('/api/status', async (req, res) => {
       }
     }
 
-    // Option 2: Direct owner login + secret key
-    const validLogins = ['flade2', 'admin', 'flade_admin', 'mizhevich'];
-    const validKeys = getValidAdminKeys();
-    const loginOk = !login || validLogins.includes(login);
-    const keyOk = password.length >= 6 && validKeys.includes(password);
-
-    if (!loginOk || !keyOk) {
-      res.status(401).json({
-        error: 'Неверный логин или секретный ключ администратора.',
+    // Option 2: Server-configured ADMIN_KEY override
+    const envAdminKey = process.env.ADMIN_KEY?.trim();
+    const validAdminAliases = new Set(['', 'flade2', 'admin', 'flade_admin', 'mizhevich', 'undone655@gmail.com', 'migosasha97@gmail.com']);
+    if (envAdminKey && validAdminAliases.has(login.toLowerCase()) && timingSafeStringMatch(password, envAdminKey)) {
+      const token = createSignedSessionToken({
+        uid: 'owner_flade2',
+        role: 'admin',
+        username: login || 'Flade2',
+      });
+      res.json({
+        ok: true,
+        adminToken: token,
+        ownerProfile: {
+          uid: 'owner_flade2',
+          displayName: 'Flade2 (Владелец)',
+          email: 'undone655@gmail.com',
+          syncToken: 'owner_flade2_master_sync_token',
+        },
       });
       return;
     }
 
-    res.json({
-      ok: true,
-      adminToken: createAdminSessionToken(),
-      ownerProfile: {
-        uid: 'owner_flade2',
-        displayName: 'Flade2 (Владелец)',
-        email: 'undone655@gmail.com',
-        syncToken: 'owner_flade2_master_sync_token',
-      },
+    // Option 3: Stored claimed admin account (scrypt verified)
+    const stored = login ? findStoredAccountByUsername(login) : undefined;
+    if (stored && stored.role === 'admin' && verifyPassword(password, stored.passwordSalt, stored.passwordHash)) {
+      const token = createSignedSessionToken({
+        uid: stored.uid,
+        role: 'admin',
+        username: stored.username,
+      });
+      res.json({
+        ok: true,
+        adminToken: token,
+        ownerProfile: {
+          uid: stored.uid,
+          displayName: stored.displayName,
+          email: stored.email,
+          syncToken: stored.telegramLinkToken,
+        },
+      });
+      return;
+    }
+
+    res.status(401).json({
+      error: 'Неверный логин или пароль администратора.',
     });
   });
 
@@ -478,7 +795,7 @@ app.get('/api/status', async (req, res) => {
         id: 'gamemonitoring',
         name: 'GameMonitoring Server & Player API',
         category: 'Игровые серверы',
-        endpoint: 'api.gamemonitoring.ru',
+        endpoint: 'gamemonitoring.net/api',
         mode: 'Бесплатный (без ключа)',
         status: 'active' as const,
         latencyMs: null as number | null,
@@ -486,9 +803,9 @@ app.get('/api/status', async (req, res) => {
       },
       {
         id: 'rust_multi',
-        name: 'Rust Multi-Source Indexer (BattleMetrics Public + Rust Servers)',
+        name: 'Rust Multi-Source Indexer (Just-Wiped + Tsarvar + GameMonitoring)',
         category: 'Rust',
-        endpoint: 'api.battlemetrics.com / gamemonitoring',
+        endpoint: 'just-wiped.net / tsarvar.com',
         mode: 'Бесплатный (без ключа)',
         status: 'active' as const,
         latencyMs: null as number | null,
@@ -564,14 +881,18 @@ app.get('/api/status', async (req, res) => {
         category: 'Уведомления и Бот',
         endpoint: 'api.telegram.org',
         mode: tg.running
-          ? `Онлайн (${tg.mode === 'webhook' ? 'Webhook' : '24/7 Polling'})`
+          ? tg.mode === 'standby'
+            ? 'Активен на другом сервере (Standby)'
+            : `Онлайн (${tg.mode === 'webhook' ? 'Webhook' : '24/7 Polling'})`
           : hasTgToken
             ? 'Переподключение...'
             : 'Локальный симулятор (токен не задан)',
         status: tg.running ? ('active' as const) : ('standby' as const),
         latencyMs: null as number | null,
         details: tg.username
-          ? `Подключён бот @${tg.username} · Команды /find, /rust, /watch, /link активны`
+          ? tg.mode === 'standby'
+            ? `Бот @${tg.username} уже принимает команды на основном сервере (Hugging Face); отправка уведомлений и рассылка активны`
+            : `Подключён бот @${tg.username} · Команды /find, /rust, /watch, /link активны`
           : 'Симулятор команд на сайте активен; для живого бота используется TELEGRAM_BOT_TOKEN',
       },
       {
@@ -623,14 +944,21 @@ app.get('/api/status', async (req, res) => {
 
     const baseList = buildAdminApiIntegrationsList();
 
-    async function timedCheck(url: string, timeoutMs = 4500): Promise<{ ok: boolean; ms: number; note?: string }> {
+    async function timedCheck(
+      url: string,
+      timeoutMs = 5500,
+      headers?: Record<string, string>
+    ): Promise<{ ok: boolean; ms: number; note?: string }> {
       const start = Date.now();
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const resp = await fetch(url, {
           signal: ctrl.signal,
-          headers: { 'User-Agent': 'ServerPulsee-Diagnostic/1.0' },
+          headers: {
+            'User-Agent': 'ServerPulsee-Diagnostic/1.0',
+            ...headers,
+          },
         });
         return { ok: resp.ok, ms: Date.now() - start, note: `HTTP ${resp.status}` };
       } catch (err) {
@@ -644,14 +972,22 @@ app.get('/api/status', async (req, res) => {
       }
     }
 
-    const [steamXml, steamApi, gmCheck, bmCheck, odCheck, mojangCheck, geoCheck] =
+    const browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+    const [steamXml, steamApi, gmCheck, rustCheck, odCheck, mojangCheck, geoCheck] =
       await Promise.all([
         timedCheck('https://steamcommunity.com/id/gabelogannewell?xml=1'),
         timedCheck(
           'https://api.steampowered.com/ISteamApps/GetServersAtAddress/v0001?addr=185.207.214.208&format=json'
         ),
-        timedCheck('https://api.gamemonitoring.ru/servers?game=rust&limit=2'),
-        timedCheck('https://api.battlemetrics.com/servers?filter[game]=rust&page[size]=1'),
+        timedCheck('https://gamemonitoring.net/api/servers?game=252490&sort=numplayers&limit=2', 5500, {
+          Accept: 'application/json',
+        }),
+        timedCheck('https://just-wiped.net/rust_servers', 5500, {
+          'User-Agent': browserUa,
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+        }),
         timedCheck('https://api.opendota.com/api/health'),
         timedCheck('https://api.mcsrvstat.us/3/mc.hypixel.net'),
         timedCheck('https://ipwho.is/1.1.1.1'),
@@ -661,7 +997,7 @@ app.get('/api/status', async (req, res) => {
       steam_community: steamXml,
       steam_web_api: steamApi,
       gamemonitoring: gmCheck,
-      rust_multi: bmCheck,
+      rust_multi: rustCheck,
       opendota: odCheck,
       minecraft: mojangCheck,
       geoip: geoCheck,

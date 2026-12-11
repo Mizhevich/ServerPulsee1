@@ -17,7 +17,7 @@ import { pollSingleMonitoredServer } from '../services/poller.ts';
 let activeBot: Bot | null = null;
 let botUsername: string | null = null;
 let botRunning = false;
-let botMode: 'polling' | 'webhook' | 'inactive' = 'inactive';
+let botMode: 'polling' | 'webhook' | 'standby' | 'inactive' = 'inactive';
 let pollingWatchdogStarted = false;
 
 function escapeHtml(value: string): string {
@@ -529,6 +529,14 @@ export async function sendTelegramPushMessage(chatId: string, htmlText: string):
   }
 }
 
+function isTelegramConflict409(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { error_code?: unknown }).error_code;
+  if (code === 409) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('409') || msg.includes('terminated by other getUpdates');
+}
+
 async function runResilientPollingLoop(bot: Bot): Promise<void> {
   if (pollingWatchdogStarted) return;
   pollingWatchdogStarted = true;
@@ -548,6 +556,17 @@ async function runResilientPollingLoop(bot: Bot): Promise<void> {
       // If bot.start() exits cleanly without stopping intentionally, wait and restart
       if (activeBot !== bot) break;
     } catch (err) {
+      if (isTelegramConflict409(err)) {
+        // Another live instance (e.g. Hugging Face Space) is already polling this bot token.
+        // Keep activeBot in send-only standby mode so both instances never fight over getUpdates.
+        botRunning = true;
+        botMode = 'standby';
+        pollingWatchdogStarted = false;
+        console.log(
+          `Telegram Bot @${botUsername ?? 'unknown'} is already polling on another instance; staying in send-only standby mode.`
+        );
+        return;
+      }
       botRunning = false;
       console.error(`Telegram polling interrupted, retrying in ${backoffMs / 1000}s:`, err);
     }
@@ -555,6 +574,7 @@ async function runResilientPollingLoop(bot: Bot): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, backoffMs));
     backoffMs = Math.min(60_000, backoffMs * 2);
   }
+  pollingWatchdogStarted = false;
 }
 
 let lastConfiguredWebhookUrl: string | null = null;
@@ -677,7 +697,7 @@ export function getTelegramBotInstance(): Bot | null {
 export function getTelegramBotStatus(): {
   running: boolean;
   username: string | null;
-  mode: 'polling' | 'webhook' | 'inactive';
+  mode: 'polling' | 'webhook' | 'standby' | 'inactive';
 } {
   return {
     running: botRunning,

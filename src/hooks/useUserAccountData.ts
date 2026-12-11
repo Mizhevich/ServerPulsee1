@@ -96,13 +96,13 @@ function saveLocalOwnerData(data: LocalOwnerData): void {
 }
 
 export function useUserAccountData() {
-  const { user, authReady, profile, privateInfo, isAdmin, saveAccountProfile } = useAuth();
+  const { user, authReady, profile, privateInfo, saveAccountProfile } = useAuth();
   const [watchlist, setWatchlist] = useState<CloudWatchItem[]>([]);
   const [lookups, setLookups] = useState<CloudLookupRecord[]>([]);
   const [savedServers, setSavedServers] = useState<CloudSavedServer[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
 
-  const isLocalOwnerOnly = Boolean(!user && isAdmin && profile);
+  const isLocalOwnerOnly = Boolean(!user && profile);
   const uid = profile ? profile.uid : null;
 
   useEffect(() => {
