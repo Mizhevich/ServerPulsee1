@@ -15,6 +15,7 @@ import {
 import { queryA2SServer } from './server/services/a2s.ts';
 import { runMultiApiPlayerLookup } from './server/services/aggregator.ts';
 import {
+  checkPlayerOnSpecificServer,
   indexTopRustServersInBackground,
   searchGameMonitoringServers,
 } from './server/services/gamemonitoring.ts';
@@ -174,6 +175,44 @@ app.get('/api/status', async (req, res) => {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Ошибка авто-импорта серверов',
+      });
+    }
+  });
+
+  // 4c. Check specific player's online/offline status & last-seen time on a chosen server
+  app.post('/api/servers/check-player', async (req, res) => {
+    const ip = typeof req.body?.ip === 'string' ? req.body.ip.trim() : '';
+    const gamePort = Number(req.body?.gamePort ?? req.body?.port);
+    const queryPort = req.body?.queryPort ? Number(req.body.queryPort) : gamePort;
+    const nickname = typeof req.body?.nickname === 'string' ? req.body.nickname.trim() : '';
+    const serverId = typeof req.body?.serverId === 'string' ? req.body.serverId.trim() : undefined;
+    const serverName =
+      typeof req.body?.serverName === 'string' ? req.body.serverName.trim().slice(0, 160) : undefined;
+    const game = typeof req.body?.game === 'string' ? req.body.game.trim().slice(0, 64) : undefined;
+
+    if (!ip || ip.length > 100 || !Number.isInteger(gamePort) || gamePort < 1 || gamePort > 65535) {
+      res.status(400).json({ error: 'Выберите сервер или укажите корректный IP и порт (1–65535).' });
+      return;
+    }
+    if (!nickname || nickname.length < 2 || nickname.length > 80) {
+      res.status(400).json({ error: 'Введите ник игрока (от 2 до 80 символов).' });
+      return;
+    }
+
+    try {
+      const result = await checkPlayerOnSpecificServer({
+        serverId,
+        ip,
+        gamePort,
+        queryPort: Number.isInteger(queryPort) && queryPort > 0 && queryPort <= 65535 ? queryPort : gamePort,
+        serverName,
+        game,
+        nickname,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Ошибка проверки игрока на сервере',
       });
     }
   });

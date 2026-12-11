@@ -4,7 +4,8 @@ import type {
   ServerSessionRecord,
   SightingEntry,
 } from '../../src/types/tracker.ts';
-import { recordPlayerSightings } from '../store/trackerStore.ts';
+import { getStoreSnapshot, recordPlayerSightings } from '../store/trackerStore.ts';
+import { queryA2SServer } from './a2s.ts';
 import {
   mergeAndRankRustServers,
   searchJustWipedRustServers,
@@ -64,6 +65,7 @@ interface GmServerRaw {
 
 interface GmPlayerRaw {
   name?: string;
+  created?: number;
   last_online?: number;
   last_session_time?: number;
 }
@@ -528,3 +530,345 @@ export async function lookupPlayerOnGameMonitoring(
     };
   }
 }
+
+export interface ServerPlayerMatchEntry {
+  nickname: string;
+  isOnline: boolean;
+  lastSeenAt: string | null;
+  firstSeenAt: string | null;
+  sessionDurationSeconds: number | null;
+  source: 'a2s_live' | 'gamemonitoring' | 'local_cache';
+  sourceLabel: string;
+  exactMatch: boolean;
+}
+
+export interface ServerPlayerCheckResponse {
+  status: 'online' | 'offline' | 'not_found';
+  checkedAt: string;
+  queryNickname: string;
+  server: {
+    id: string | null;
+    name: string;
+    ip: string;
+    gamePort: number;
+    queryPort: number;
+    game: string;
+    map: string | null;
+    players: number | null;
+    maxPlayers: number | null;
+    pingMs: number | null;
+  };
+  matchedPlayer: ServerPlayerMatchEntry | null;
+  similarMatches: ServerPlayerMatchEntry[];
+  rosterSample: Array<{
+    nickname: string;
+    isOnline: boolean;
+    lastSeenAt: string | null;
+    sessionDurationSeconds: number | null;
+  }>;
+  totalRosterChecked: number;
+  sourcesUsed: string[];
+}
+
+export async function checkPlayerOnSpecificServer(params: {
+  serverId?: string;
+  ip: string;
+  gamePort: number;
+  queryPort?: number;
+  serverName?: string;
+  game?: string;
+  nickname: string;
+}): Promise<ServerPlayerCheckResponse> {
+  const cleanIp = params.ip.trim();
+  const gamePort = params.gamePort;
+  let queryPort = params.queryPort && params.queryPort > 0 ? params.queryPort : gamePort;
+  const queryNickname = params.nickname.trim();
+  const cleanNeedle = queryNickname.toLowerCase();
+  const strippedNeedle = stripClanTags(cleanNeedle);
+  const nowMs = Date.now();
+  const sourcesUsed: string[] = [];
+
+  // 1. Resolve GameMonitoring server metadata/id if not numeric GM id
+  let resolvedGmServer: GmServerRaw | null = null;
+  let gmNumericId =
+    params.serverId && /^\d+$/.test(params.serverId.trim()) ? params.serverId.trim() : null;
+
+  if (!gmNumericId) {
+    try {
+      const searchRes = await gmFetch(
+        `/servers?search=${encodeURIComponent(cleanIp)}&limit=10`
+      );
+      if (searchRes.ok) {
+        const json = (await searchRes.json()) as { response?: { items?: GmServerRaw[] } };
+        const items = json.response?.items ?? [];
+        resolvedGmServer =
+          items.find((s) => s.ip === cleanIp && (s.port === gamePort || s.query === queryPort)) ??
+          items.find((s) => s.ip === cleanIp) ??
+          null;
+        if (resolvedGmServer) {
+          gmNumericId = String(resolvedGmServer.id);
+          if (typeof resolvedGmServer.query === 'number' && resolvedGmServer.query > 0) {
+            queryPort = resolvedGmServer.query;
+          }
+        }
+      }
+    } catch {
+      // Ignore GM lookup fallback errors
+    }
+  }
+
+  // 2. Run Valve A2S UDP + GameMonitoring roster in parallel
+  const [a2sAttempt, gmPlayersAttempt] = await Promise.allSettled([
+    queryA2SServer(cleanIp, queryPort),
+    gmNumericId ? getGameMonitoringServerPlayers(gmNumericId) : Promise.resolve([]),
+  ]);
+
+  const a2sInfo = a2sAttempt.status === 'fulfilled' ? a2sAttempt.value : null;
+  const gmPlayers = gmPlayersAttempt.status === 'fulfilled' ? gmPlayersAttempt.value : [];
+
+  if (a2sInfo) {
+    sourcesUsed.push('Valve A2S UDP (прямой опрос)');
+  }
+  if (gmPlayers.length > 0) {
+    sourcesUsed.push(`GameMonitoring (${gmPlayers.length} игроков в базе сервера)`);
+  }
+
+  const serverName =
+    a2sInfo?.name ||
+    resolvedGmServer?.name ||
+    params.serverName?.trim() ||
+    `${cleanIp}:${gamePort}`;
+  const serverGame = a2sInfo?.game || resolvedGmServer?.app?.name || params.game || 'Game Server';
+  const serverMap = a2sInfo?.map || resolvedGmServer?.map || null;
+  const playersCount = a2sInfo?.players ?? resolvedGmServer?.numplayers ?? null;
+  const maxPlayersCount = a2sInfo?.maxPlayers ?? resolvedGmServer?.maxplayers ?? null;
+
+  // Build unified roster entries by lowercase nickname
+  const byLowerName = new Map<
+    string,
+    {
+      nickname: string;
+      isOnline: boolean;
+      lastSeenAt: string | null;
+      firstSeenAt: string | null;
+      sessionDurationSeconds: number | null;
+      source: 'a2s_live' | 'gamemonitoring' | 'local_cache';
+      sourceLabel: string;
+    }
+  >();
+
+  const sightingsToStore: SightingEntry[] = [];
+
+  // 2a. Local historical sightings for this exact server IP
+  const store = getStoreSnapshot();
+  const localForServer = store.sightings.filter((s) => s.serverIp === cleanIp);
+  if (localForServer.length > 0) {
+    sourcesUsed.push(`Локальная история (${localForServer.length} записей)`);
+  }
+  for (const s of localForServer) {
+    const lower = s.nickname.trim().toLowerCase();
+    if (!lower) continue;
+    const seenMs = new Date(s.lastSeenAt).getTime();
+    const recentLocal = Number.isFinite(seenMs) && nowMs - seenMs < 10 * 60_000;
+    byLowerName.set(lower, {
+      nickname: s.nickname,
+      isOnline: recentLocal,
+      lastSeenAt: s.lastSeenAt,
+      firstSeenAt: null,
+      sessionDurationSeconds: s.durationSeconds > 0 ? s.durationSeconds : null,
+      source: 'local_cache',
+      sourceLabel: 'Локальная история сервера',
+    });
+  }
+
+  // 2b. GameMonitoring roster (includes both active & offline timestamps + firstSeen `created`)
+  const srvLastUpdateMs =
+    resolvedGmServer &&
+    typeof resolvedGmServer.last_update === 'number' &&
+    resolvedGmServer.last_update > 1_000_000_000
+      ? resolvedGmServer.last_update * 1000
+      : nowMs;
+
+  // Determine the freshest last_online timestamp among GM players so we accurately tell who is currently online vs offline
+  let maxGmOnlineMs = 0;
+  for (const p of gmPlayers) {
+    if (typeof p.last_online === 'number' && p.last_online > 1_000_000_000) {
+      const ms = Math.min(p.last_online * 1000, nowMs);
+      if (ms > maxGmOnlineMs) maxGmOnlineMs = ms;
+    }
+  }
+  const gmFreshReferenceMs = maxGmOnlineMs > 0 ? maxGmOnlineMs : srvLastUpdateMs;
+
+  for (const p of gmPlayers) {
+    const pName = (p.name ?? '').trim();
+    if (!pName) continue;
+    const lower = pName.toLowerCase();
+    const lastOnlineMs =
+      typeof p.last_online === 'number' && p.last_online > 1_000_000_000
+        ? Math.min(p.last_online * 1000, nowMs)
+        : null;
+    const createdMs =
+      typeof p.created === 'number' && p.created > 1_000_000_000
+        ? Math.min(p.created * 1000, nowMs)
+        : null;
+
+    const isOnlineGm =
+      lastOnlineMs !== null
+        ? nowMs - lastOnlineMs < 20 * 60_000 && Math.abs(gmFreshReferenceMs - lastOnlineMs) < 15 * 60_000
+        : false;
+
+    const lastSeenIso = lastOnlineMs ? new Date(lastOnlineMs).toISOString() : null;
+    const firstSeenIso = createdMs ? new Date(createdMs).toISOString() : null;
+    const dur =
+      typeof p.last_session_time === 'number' && p.last_session_time > 0
+        ? p.last_session_time
+        : null;
+
+    if (lastSeenIso) {
+      sightingsToStore.push({
+        id: `${lower}@${cleanIp}:${queryPort}`,
+        nickname: pName,
+        steamId64: null,
+        serverIp: cleanIp,
+        serverPort: queryPort,
+        serverName,
+        game: serverGame,
+        map: serverMap,
+        durationSeconds: dur ?? 0,
+        lastSeenAt: lastSeenIso,
+      });
+    }
+
+    const prev = byLowerName.get(lower);
+    const prevMs = prev?.lastSeenAt ? new Date(prev.lastSeenAt).getTime() : 0;
+    if (!prev || (lastOnlineMs && lastOnlineMs >= prevMs)) {
+      byLowerName.set(lower, {
+        nickname: pName,
+        isOnline: isOnlineGm,
+        lastSeenAt: lastSeenIso ?? prev?.lastSeenAt ?? null,
+        firstSeenAt: firstSeenIso ?? prev?.firstSeenAt ?? null,
+        sessionDurationSeconds: dur ?? prev?.sessionDurationSeconds ?? null,
+        source: 'gamemonitoring',
+        sourceLabel: isOnlineGm ? 'GameMonitoring (Онлайн)' : 'GameMonitoring (История)',
+      });
+    }
+  }
+
+  // 2c. Direct Live Valve A2S UDP player list (ground truth for who is connected RIGHT NOW!)
+  if (a2sInfo && a2sInfo.playerList.length > 0) {
+    const a2sOnlineNames = new Set<string>();
+    const a2sIso = a2sInfo.queriedAt;
+
+    for (const p of a2sInfo.playerList) {
+      const pName = p.name.trim();
+      if (!pName) continue;
+      const lower = pName.toLowerCase();
+      a2sOnlineNames.add(lower);
+
+      sightingsToStore.push({
+        id: `${lower}@${cleanIp}:${queryPort}`,
+        nickname: pName,
+        steamId64: null,
+        serverIp: cleanIp,
+        serverPort: queryPort,
+        serverName,
+        game: serverGame,
+        map: serverMap,
+        durationSeconds: Math.round(p.durationSeconds),
+        lastSeenAt: a2sIso,
+      });
+
+      const prev = byLowerName.get(lower);
+      byLowerName.set(lower, {
+        nickname: pName,
+        isOnline: true,
+        lastSeenAt: a2sIso,
+        firstSeenAt: prev?.firstSeenAt ?? null,
+        sessionDurationSeconds: Math.round(p.durationSeconds),
+        source: 'a2s_live',
+        sourceLabel: 'Valve A2S UDP (Прямой онлайн)',
+      });
+    }
+
+    // If A2S returned a full live roster and someone from GM/cache is NOT in A2S, mark them offline!
+    if (a2sInfo.players > 0 && a2sInfo.playerList.length >= Math.min(a2sInfo.players, 5)) {
+      for (const [lower, entry] of byLowerName.entries()) {
+        if (!a2sOnlineNames.has(lower) && entry.isOnline) {
+          entry.isOnline = false;
+          entry.sourceLabel = 'Был онлайн (подтверждено по A2S — вышел)';
+        }
+      }
+    }
+  }
+
+  if (sightingsToStore.length > 0) {
+    recordPlayerSightings(sightingsToStore);
+  }
+
+  // 3. Match queried nickname (exact -> clan-tag stripped -> partial substring)
+  const matches: ServerPlayerMatchEntry[] = [];
+  for (const entry of byLowerName.values()) {
+    const lower = entry.nickname.toLowerCase();
+    const stripped = stripClanTags(lower);
+
+    if (lower === cleanNeedle || (strippedNeedle.length >= 2 && stripped === strippedNeedle)) {
+      matches.push({ ...entry, exactMatch: true });
+    } else if (
+      cleanNeedle.length >= 2 &&
+      (lower.includes(cleanNeedle) || (strippedNeedle.length >= 3 && stripped.includes(strippedNeedle)))
+    ) {
+      matches.push({ ...entry, exactMatch: false });
+    }
+  }
+
+  matches.sort((a, b) => {
+    if (a.exactMatch !== b.exactMatch) return a.exactMatch ? -1 : 1;
+    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+    const tA = a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0;
+    const tB = b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0;
+    return tB - tA;
+  });
+
+  const primaryMatch = matches[0] ?? null;
+  const similarMatches = matches.slice(1, 12);
+
+  // Prepare live/recent roster sample so user can browse who is playing on this server
+  const rosterSample = Array.from(byLowerName.values())
+    .sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      const tA = a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0;
+      const tB = b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0;
+      return tB - tA;
+    })
+    .slice(0, 60)
+    .map((e) => ({
+      nickname: e.nickname,
+      isOnline: e.isOnline,
+      lastSeenAt: e.lastSeenAt,
+      sessionDurationSeconds: e.sessionDurationSeconds,
+    }));
+
+  return {
+    status: primaryMatch ? (primaryMatch.isOnline ? 'online' : 'offline') : 'not_found',
+    checkedAt: new Date().toISOString(),
+    queryNickname,
+    server: {
+      id: gmNumericId,
+      name: serverName,
+      ip: cleanIp,
+      gamePort,
+      queryPort,
+      game: serverGame,
+      map: serverMap,
+      players: playersCount,
+      maxPlayers: maxPlayersCount,
+      pingMs: a2sInfo?.pingMs ?? null,
+    },
+    matchedPlayer: primaryMatch,
+    similarMatches,
+    rosterSample,
+    totalRosterChecked: byLowerName.size,
+    sourcesUsed,
+  };
+}
+

@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bot, LogIn, Menu, Search, Server, UserCheck, X } from 'lucide-react';
+import { Bot, LogIn, Menu, Search, Server, UserCheck, UserSearch, X } from 'lucide-react';
 import type { SystemIntegrationStatus } from './types/tracker.ts';
 import { useAuth } from './context/AuthContext.tsx';
 import { useUserAccountData } from './hooks/useUserAccountData.ts';
 import { AccountView } from './components/AccountView.tsx';
 import { PlayerLookupView } from './components/PlayerLookupView.tsx';
 import { ServerMonitorView } from './components/ServerMonitorView.tsx';
+import { ServerPlayerCheckView } from './components/ServerPlayerCheckView.tsx';
 import { TelegramBotView } from './components/TelegramBotView.tsx';
 
-type ActiveTab = 'lookup' | 'bot' | 'monitor' | 'account';
+type ActiveTab = 'lookup' | 'server_check' | 'bot' | 'monitor' | 'account';
 
 const NAV_ITEMS: Array<{
   id: ActiveTab;
@@ -17,6 +18,12 @@ const NAV_ITEMS: Array<{
   icon: typeof Search;
 }> = [
   { id: 'lookup', label: 'Поиск игрока', breadcrumb: 'Поиск игрока', icon: Search },
+  {
+    id: 'server_check',
+    label: 'Проверка на сервере',
+    breadcrumb: 'Проверка игрока на сервере',
+    icon: UserSearch,
+  },
   { id: 'bot', label: 'Telegram-бот', breadcrumb: 'Telegram-бот', icon: Bot },
   { id: 'monitor', label: 'Мониторинг серверов', breadcrumb: 'Мониторинг серверов', icon: Server },
   { id: 'account', label: 'Аккаунт', breadcrumb: 'Личный кабинет', icon: UserCheck },
@@ -240,6 +247,14 @@ export default function App() {
               onSaveCloudServer={saveCloudServer}
               onRequireAuth={() => setActiveTab('account')}
               onWatchAdded={() => void fetchStatus()}
+            />
+          )}
+          {activeTab === 'server_check' && (
+            <ServerPlayerCheckView
+              isAuthenticated={isAuthenticated}
+              savedServers={savedServers}
+              onLookupPlayer={handleJumpToLookup}
+              onSaveCloudServer={saveCloudServer}
             />
           )}
           {activeTab === 'bot' && <TelegramBotView status={status} />}
