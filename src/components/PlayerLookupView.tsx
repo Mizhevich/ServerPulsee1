@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import type { PlayerLookupResult } from '../types/tracker.ts';
 import {
   CopyValueButton,
@@ -46,6 +47,7 @@ export function PlayerLookupView({
   onSaveCloudServer,
   onRequireAuth,
 }: PlayerLookupViewProps) {
+  const { isAdmin, adminToken } = useAuth();
   const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,9 +65,13 @@ export function PlayerLookupView({
       setWatchNotice(null);
 
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (isAdmin && adminToken) {
+          headers['x-admin-token'] = adminToken;
+        }
         const res = await fetch('/api/lookup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ query: trimmed }),
         });
         const data = (await res.json()) as PlayerLookupResult & { error?: string };
@@ -82,7 +88,7 @@ export function PlayerLookupView({
         setLoading(false);
       }
     },
-    [isAuthenticated, onRecordCloudLookup]
+    [adminToken, isAdmin, isAuthenticated, onRecordCloudLookup]
   );
 
   useEffect(() => {
@@ -851,6 +857,62 @@ export function PlayerLookupView({
             </section>
           )}
 
+          {/* Admin-only API Diagnostics for this lookup */}
+          {isAdmin && result.sources && result.sources.length > 0 && (
+            <section className="bg-slate-900/80 border border-amber-500/40 rounded-xl overflow-hidden">
+              <div className="px-6 py-3.5 border-b border-slate-800 bg-amber-500/10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-sm font-semibold text-white">
+                    Диагностика опрошенных API в этом поиске (Admin)
+                  </h3>
+                </div>
+                <span className="text-xs font-mono text-amber-300">
+                  {result.sources.length} источников
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-xs font-medium text-slate-400 bg-slate-950/60">
+                      <th className="py-2.5 px-4">API / Модуль</th>
+                      <th className="py-2.5 px-4">Статус ответа</th>
+                      <th className="py-2.5 px-4 text-right">Задержка</th>
+                      <th className="py-2.5 px-4">Результат и детали</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 text-xs">
+                    {result.sources.map((src, idx) => (
+                      <tr key={`${src.id}_${idx}`} className="hover:bg-slate-800/30">
+                        <td className="py-2.5 px-4 font-medium text-slate-100 whitespace-nowrap">
+                          {src.name}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          {src.status === 'ok' ? (
+                            <span className="text-emerald-400 font-medium">● Данные получены</span>
+                          ) : src.status === 'partial' ? (
+                            <span className="text-sky-400 font-medium">◐ Частичные данные</span>
+                          ) : src.status === 'not_found' ? (
+                            <span className="text-slate-300">○ Проверен (нет совпадений)</span>
+                          ) : src.status === 'needs_key' ? (
+                            <span className="text-amber-300">– Резервный режим (без ключа)</span>
+                          ) : src.status === 'rate_limited' ? (
+                            <span className="text-amber-400">⏳ Лимит запросов API</span>
+                          ) : (
+                            <span className="text-red-400 font-medium">✕ Ошибка</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                          {src.latencyMs !== null ? `${src.latencyMs} мс` : '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-300">{src.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>

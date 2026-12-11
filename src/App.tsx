@@ -29,7 +29,7 @@ export default function App() {
   const [queuedLookup, setQueuedLookup] = useState<string>('');
   const [lookupKey, setLookupKey] = useState(0);
 
-  const { user, profile, signingIn, signInWithGoogle } = useAuth();
+  const { profile, isAdmin, signingIn } = useAuth();
   const {
     isAuthenticated,
     watchlist,
@@ -200,7 +200,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
-            {user && profile ? (
+            {profile ? (
               <button
                 type="button"
                 onClick={() => setActiveTab('account')}
@@ -208,12 +208,17 @@ export default function App() {
               >
                 <UserCheck className="w-3.5 h-3.5 text-sky-400" />
                 <span>{profile.displayName}</span>
+                {isAdmin && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded">
+                    ADMIN
+                  </span>
+                )}
               </button>
             ) : (
               <button
                 type="button"
                 disabled={signingIn}
-                onClick={() => void signInWithGoogle()}
+                onClick={() => setActiveTab('account')}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />

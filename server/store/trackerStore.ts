@@ -450,8 +450,37 @@ export function recordLookupEvent(item: {
     ...item,
     queriedAt: new Date().toISOString(),
   });
-  if (store.recentQueries.length > 30) {
-    store.recentQueries = store.recentQueries.slice(0, 30);
+  if (store.recentQueries.length > 50) {
+    store.recentQueries = store.recentQueries.slice(0, 50);
   }
   persistStore();
 }
+
+export function clearAllSightings(): number {
+  const store = ensureStoreLoaded();
+  const removed = store.sightings.length;
+  store.sightings = [];
+  rebuildSightingIndex(store);
+  persistStore();
+  return removed;
+}
+
+export function clearRecentQueries(): number {
+  const store = ensureStoreLoaded();
+  const removed = store.recentQueries.length;
+  store.recentQueries = [];
+  persistStore();
+  return removed;
+}
+
+export function removeOfflineMonitoredServers(): number {
+  const store = ensureStoreLoaded();
+  const before = store.monitoredServers.length;
+  store.monitoredServers = store.monitoredServers.filter((s) => !s.lastError);
+  const removed = before - store.monitoredServers.length;
+  if (removed > 0) {
+    persistStore();
+  }
+  return removed;
+}
+

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bookmark, Download, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-react';
+import { Bookmark, Download, Plus, RefreshCw, Search, Server, ShieldAlert, Trash2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import type { CloudWatchItem } from '../hooks/useUserAccountData.ts';
 import type {
   FreeGameServerItem,
@@ -43,9 +44,12 @@ export function ServerMonitorView({
   onSaveCloudServer,
   onRequireAuth,
 }: ServerMonitorViewProps) {
+  const { isAdmin, adminToken } = useAuth();
   const [monitored, setMonitored] = useState<MonitoredServerEntry[]>([]);
   const [sightings, setSightings] = useState<SightingEntry[]>([]);
   const [loadingData, setLoadingData] = useState(true);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminNotice, setAdminNotice] = useState<string | null>(null);
 
   const [ipPortInput, setIpPortInput] = useState('');
   const [addingServer, setAddingServer] = useState(false);
@@ -155,6 +159,47 @@ export function ServerMonitorView({
     });
     await loadAll();
     onChanged();
+  };
+
+  const handleAdminDeleteServer = async (id: string) => {
+    if (!adminToken) return;
+    setAdminBusy(true);
+    setAdminNotice(null);
+    try {
+      const res = await fetch(`/api/servers/monitored/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'x-admin-token': adminToken },
+      });
+      if (res.ok) {
+        setAdminNotice(`Сервер ${id} удалён администратором`);
+        await loadAll();
+        onChanged();
+      }
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleAdminBulkAction = async (
+    endpoint: '/api/admin/poll-all' | '/api/admin/prune-offline' | '/api/admin/clear-sightings',
+    successLabel: string
+  ) => {
+    if (!adminToken) return;
+    setAdminBusy(true);
+    setAdminNotice(null);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken },
+      });
+      if (res.ok) {
+        setAdminNotice(successLabel);
+        await loadAll();
+        onChanged();
+      }
+    } finally {
+      setAdminBusy(false);
+    }
   };
 
   const handleDiscoverServers = async (e?: React.FormEvent) => {
@@ -312,7 +357,7 @@ export function ServerMonitorView({
 
       {/* Monitored A2S Servers Table */}
       <section className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
               Отслеживаемые серверы ({monitored.length})
@@ -321,15 +366,72 @@ export function ServerMonitorView({
               Регулярное обновление статуса сервера и списка игроков
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Обновить</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <>
+                <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-amber-300">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Админ-режим</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminBulkAction(
+                      '/api/admin/poll-all',
+                      'Запущен принудительный опрос всех серверов и переиндексация Rust'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Опросить все сейчас</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminBulkAction(
+                      '/api/admin/prune-offline',
+                      'Недоступные серверы очищены из списка'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-red-200 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Удалить недоступные</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminBulkAction(
+                      '/api/admin/clear-sightings',
+                      'База зафиксированных сессий очищена'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>Очистить сессии</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Обновить</span>
+            </button>
+          </div>
         </div>
+
+        {adminNotice && (
+          <div className="px-6 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-300">
+            {adminNotice}
+          </div>
+        )}
 
         {loadingData ? (
           <div className="p-6 text-xs text-slate-400">Загрузка списка серверов...</div>
@@ -383,6 +485,17 @@ export function ServerMonitorView({
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                         </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={adminBusy}
+                            onClick={() => void handleAdminDeleteServer(s.id)}
+                            className="p-1.5 text-red-400 hover:text-red-300 hover:bg-red-500/15 rounded transition-colors cursor-pointer"
+                            title="Удалить сервер (Админ)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

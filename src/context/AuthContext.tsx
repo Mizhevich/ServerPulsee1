@@ -31,7 +31,10 @@ interface AuthContextValue {
   authError: string | null;
   profile: UserPublicProfile | null;
   privateInfo: UserPrivateInfo | null;
+  isAdmin: boolean;
+  adminToken: string | null;
   signInWithGoogle: () => Promise<void>;
+  loginAsOwner: (login: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   saveAccountProfile: (patch: {
     displayName?: string;
@@ -42,6 +45,17 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const OWNER_STORAGE_KEY = 'serverpulsee_owner_session_v1';
+
+interface StoredOwnerSession {
+  adminToken: string;
+  displayName: string;
+  steamId64: string;
+  email: string;
+  syncToken: string;
+  telegramLinked: boolean;
+  telegramUsername: string;
+}
 
 function generateSyncToken(): string {
   const bytes = new Uint8Array(16);
@@ -60,12 +74,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+
+  const loadStoredOwnerSession = useCallback((): StoredOwnerSession | null => {
+    try {
+      const raw = localStorage.getItem(OWNER_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<StoredOwnerSession>;
+      if (!parsed.adminToken) return null;
+      return {
+        adminToken: String(parsed.adminToken),
+        displayName: String(parsed.displayName || 'Flade2 (Владелец)'),
+        steamId64: String(parsed.steamId64 || ''),
+        email: String(parsed.email || 'owner@serverpulsee'),
+        syncToken: String(parsed.syncToken || 'owner_flade2_master_sync_token'),
+        telegramLinked: Boolean(parsed.telegramLinked),
+        telegramUsername: String(parsed.telegramUsername || ''),
+      };
+    } catch {
+      return null;
+    }
+  }, []);
 
   const ensureUserAccountDocs = useCallback(async (firebaseUser: User) => {
     const uid = sanitizeId(firebaseUser.uid);
     if (!firebaseUser.emailVerified) {
       setAuthError('Для работы аккаунта требуется подтверждённый email (Google-аккаунт).');
       return;
+    }
+
+    // Check if this Google user is an authorized admin (undone655@gmail.com / migosasha97@gmail.com)
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const adminRes = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      if (adminRes.ok) {
+        const adminData = (await adminRes.json()) as { adminToken?: string };
+        if (adminData.adminToken) {
+          setIsAdmin(true);
+          setAdminToken(adminData.adminToken);
+        } else {
+          setIsAdmin(false);
+          setAdminToken(null);
+        }
+      } else {
+        setIsAdmin(false);
+        setAdminToken(null);
+      }
+    } catch {
+      setIsAdmin(false);
+      setAdminToken(null);
     }
 
     const profilePath = `users/${uid}`;
@@ -156,13 +218,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           );
         }
       } else {
-        setProfile(null);
-        setPrivateInfo(null);
+        const storedOwner = loadStoredOwnerSession();
+        if (storedOwner) {
+          setIsAdmin(true);
+          setAdminToken(storedOwner.adminToken);
+          setProfile({
+            uid: 'owner_flade2',
+            displayName: storedOwner.displayName,
+            steamId64: storedOwner.steamId64,
+            telegramLinked: storedOwner.telegramLinked,
+            telegramUsername: storedOwner.telegramUsername,
+          });
+          setPrivateInfo({
+            uid: 'owner_flade2',
+            email: storedOwner.email,
+            telegramLinkToken: storedOwner.syncToken,
+          });
+        } else {
+          setIsAdmin(false);
+          setAdminToken(null);
+          setProfile(null);
+          setPrivateInfo(null);
+        }
       }
       setAuthReady(true);
     });
     return unsubscribe;
-  }, [ensureUserAccountDocs]);
+  }, [ensureUserAccountDocs, loadStoredOwnerSession]);
 
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
@@ -171,7 +253,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Ошибка входа через Google';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Домен "${host}" ещё не разрешён в Firebase Auth. Добавьте его в Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError(msg);
       }
     } finally {
@@ -179,10 +266,74 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const loginAsOwner = useCallback(async (login: string, password: string): Promise<boolean> => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login, password }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        adminToken?: string;
+        ownerProfile?: {
+          uid: string;
+          displayName: string;
+          email: string;
+          syncToken: string;
+        };
+        error?: string;
+      };
+      if (!res.ok || !data.adminToken || !data.ownerProfile) {
+        setAuthError(data.error ?? 'Неверный логин или ключ владельца.');
+        return false;
+      }
+      const session: StoredOwnerSession = {
+        adminToken: data.adminToken,
+        displayName: data.ownerProfile.displayName,
+        steamId64: '',
+        email: data.ownerProfile.email,
+        syncToken: data.ownerProfile.syncToken,
+        telegramLinked: false,
+        telegramUsername: '',
+      };
+      localStorage.setItem(OWNER_STORAGE_KEY, JSON.stringify(session));
+      setIsAdmin(true);
+      setAdminToken(session.adminToken);
+      setProfile({
+        uid: data.ownerProfile.uid,
+        displayName: session.displayName,
+        steamId64: session.steamId64,
+        telegramLinked: false,
+        telegramUsername: '',
+      });
+      setPrivateInfo({
+        uid: data.ownerProfile.uid,
+        email: session.email,
+        telegramLinkToken: session.syncToken,
+      });
+      return true;
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Ошибка входа администратора');
+      return false;
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     setAuthError(null);
-    await signOut(auth);
-  }, []);
+    localStorage.removeItem(OWNER_STORAGE_KEY);
+    setIsAdmin(false);
+    setAdminToken(null);
+    setProfile(null);
+    setPrivateInfo(null);
+    if (user) {
+      await signOut(auth);
+    }
+  }, [user]);
 
   const saveAccountProfile = useCallback(
     async (patch: {
@@ -191,14 +342,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       telegramLinked?: boolean;
       telegramUsername?: string;
     }) => {
-      if (!user || !profile) return;
-      const uid = sanitizeId(user.uid);
-      const profileRef = doc(db, 'users', uid);
-
+      if (!profile) return;
       const nextDisplayName = (patch.displayName ?? profile.displayName).trim().slice(0, 60) || 'Игрок';
       const nextSteamId64 = (patch.steamId64 ?? profile.steamId64).trim().slice(0, 32);
       const nextTgLinked = patch.telegramLinked ?? profile.telegramLinked;
       const nextTgUsername = (patch.telegramUsername ?? profile.telegramUsername).trim().slice(0, 64);
+
+      if (!user && isAdmin) {
+        const stored = loadStoredOwnerSession();
+        if (stored) {
+          const updated: StoredOwnerSession = {
+            ...stored,
+            displayName: nextDisplayName,
+            steamId64: nextSteamId64,
+            telegramLinked: nextTgLinked,
+            telegramUsername: nextTgUsername,
+          };
+          localStorage.setItem(OWNER_STORAGE_KEY, JSON.stringify(updated));
+        }
+        setProfile({
+          uid: profile.uid,
+          displayName: nextDisplayName,
+          steamId64: nextSteamId64,
+          telegramLinked: nextTgLinked,
+          telegramUsername: nextTgUsername,
+        });
+        return;
+      }
+
+      if (!user) return;
+      const uid = sanitizeId(user.uid);
+      const profileRef = doc(db, 'users', uid);
 
       try {
         await updateDoc(profileRef, {
@@ -219,7 +393,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     },
-    [profile, user]
+    [isAdmin, loadStoredOwnerSession, profile, user]
   );
 
   return (
@@ -231,7 +405,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authError,
         profile,
         privateInfo,
+        isAdmin,
+        adminToken,
         signInWithGoogle,
+        loginAsOwner,
         logout,
         saveAccountProfile,
       }}
@@ -248,3 +425,4 @@ export function useAuth(): AuthContextValue {
   }
   return ctx;
 }
+
