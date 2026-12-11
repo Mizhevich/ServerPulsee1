@@ -197,11 +197,26 @@ export interface FreeGameServerItem {
   source?: string;
 }
 
+export interface SteamSearchCandidate {
+  steamId64: string;
+  accountId: number;
+  nickname: string;
+  avatarUrl: string;
+  profileUrl: string;
+  location: string | null;
+  steamLevel: number | null;
+  inGameName: string | null;
+  inGameAppId: string | null;
+  richPresence: string | null;
+  exactMatch: boolean;
+}
+
 export interface PlayerLookupResult {
   query: string;
   parsed: ParsedPlayerInput;
   queriedAt: string;
   steam: SteamProfileInfo | null;
+  steamCandidates?: SteamSearchCandidate[];
   currentServer: ServerSessionRecord | null;
   serverGeo: ServerGeoInfo | null;
   sessions: ServerSessionRecord[];

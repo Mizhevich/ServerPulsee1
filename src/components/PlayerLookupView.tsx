@@ -236,6 +236,81 @@ export function PlayerLookupView({
             </div>
           )}
 
+          {/* Steam Profiles Matched by Nickname */}
+          {result.steamCandidates && result.steamCandidates.length > 1 && (
+            <section className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Профили Steam по нику «{result.query}» ({result.steamCandidates.length})
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Нажмите на нужный профиль, чтобы открыть его точный SteamID64, историю ников и
+                    серверы
+                  </p>
+                </div>
+              </div>
+              <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {result.steamCandidates.slice(0, 9).map((cand) => {
+                  const isSelected = result.steam?.steamId64 === cand.steamId64;
+                  return (
+                    <button
+                      key={cand.steamId64}
+                      type="button"
+                      onClick={() => {
+                        setQuery(cand.steamId64);
+                        void runSearch(cand.steamId64);
+                      }}
+                      className={`text-left p-3 rounded-lg border transition-colors flex items-center gap-3 cursor-pointer ${
+                        isSelected
+                          ? 'bg-sky-950/40 border-sky-500/50'
+                          : 'bg-slate-950/70 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
+                      }`}
+                    >
+                      {cand.avatarUrl ? (
+                        <img
+                          src={cand.avatarUrl}
+                          alt={cand.nickname}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-md object-cover border border-slate-800 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-md bg-slate-800 flex items-center justify-center shrink-0">
+                          <User className="w-4 h-4 text-slate-400" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-100 truncate">
+                            {cand.nickname}
+                          </span>
+                          {cand.steamLevel !== null && (
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              LVL {cand.steamLevel}
+                            </span>
+                          )}
+                        </div>
+                        {cand.inGameName ? (
+                          <div className="text-[11px] text-emerald-400 truncate mt-0.5">
+                            В игре: {cand.inGameName}
+                          </div>
+                        ) : cand.location ? (
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {cand.location}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                            {cand.steamId64}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* Primary Steam Profile & Active Server Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             {/* Steam Identity */}

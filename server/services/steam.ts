@@ -2,6 +2,7 @@ import type {
   ApiSourceDiagnostic,
   SteamAliasEntry,
   SteamProfileInfo,
+  SteamSearchCandidate,
 } from '../../src/types/tracker.ts';
 import {
   steamId64ToAccountId,
@@ -569,3 +570,204 @@ export async function lookupSteamProfile(steamId64: string): Promise<{
     };
   }
 }
+
+const STEAM_ID64_BASE = 76561197960265728n;
+let cachedSearchSession: { sessionId: string; cookieHeader: string; fetchedAt: number } | null = null;
+
+function decodeHtmlEntitiesSimple(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
+    .trim();
+}
+
+async function getSteamSearchSession(): Promise<{ sessionId: string; cookieHeader: string } | null> {
+  if (cachedSearchSession && Date.now() - cachedSearchSession.fetchedAt < 12 * 60_000) {
+    return {
+      sessionId: cachedSearchSession.sessionId,
+      cookieHeader: cachedSearchSession.cookieHeader,
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://steamcommunity.com/search/users/', {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+    });
+    const setCookies: string[] =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : (res.headers.get('set-cookie') ?? '').split(/,(?=\s*[A-Za-z0-9_-]+=)/);
+
+    let sessionId = '';
+    const cookiePairs: string[] = [];
+    for (const raw of setCookies) {
+      const pair = raw.split(';')[0]?.trim();
+      if (!pair) continue;
+      cookiePairs.push(pair);
+      if (pair.startsWith('sessionid=')) {
+        sessionId = pair.slice('sessionid='.length).trim();
+      }
+    }
+
+    if (!sessionId) {
+      // Fallback: generate a valid 24-hex sessionid and pass it as cookie + query param
+      sessionId = Array.from({ length: 24 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      cookiePairs.push(`sessionid=${sessionId}`);
+    }
+
+    const cookieHeader = cookiePairs.join('; ');
+    cachedSearchSession = { sessionId, cookieHeader, fetchedAt: Date.now() };
+    return { sessionId, cookieHeader };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 100% Free, no-key Steam Community live nickname search!
+ * Finds real Steam profiles matching any display nickname (Latin, Cyrillic, tags),
+ * resolves SteamID64 directly from data-miniprofile accountId, and enriches top matches
+ * with live in-game status and Steam level via MiniProfile JSON.
+ */
+export async function searchSteamProfilesByNickname(
+  nicknameQuery: string,
+  limit = 10
+): Promise<SteamSearchCandidate[]> {
+  const cleanQuery = nicknameQuery.trim();
+  if (cleanQuery.length < 2) return [];
+
+  const session = await getSteamSearchSession();
+  if (!session) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const url = `https://steamcommunity.com/search/SearchCommunityAjax?text=${encodeURIComponent(
+      cleanQuery
+    )}&filter=users&sessionid=${encodeURIComponent(session.sessionId)}&steamid_user=false&page=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Cookie: session.cookieHeader,
+        Referer: 'https://steamcommunity.com/search/users/',
+        'X-Requested-With': 'XMLHttpRequest',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+    });
+    if (!res.ok) return [];
+
+    const json = (await res.json()) as { success?: number; html?: string };
+    const html = typeof json.html === 'string' ? json.html : '';
+    if (!html) return [];
+
+    const chunks = html.split(/class=["']search_row["']/i).slice(1);
+    const needleLower = cleanQuery.toLowerCase();
+    const rawCandidates: SteamSearchCandidate[] = [];
+    const seenIds = new Set<string>();
+
+    for (const chunk of chunks) {
+      if (rawCandidates.length >= limit) break;
+
+      const miniMatch = chunk.match(/data-miniprofile=["'](\d+)["']/i);
+      const nameMatch = chunk.match(
+        /class=["']searchPersonaName["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
+      );
+      const avatarMatch = chunk.match(
+        /class=["']avatarMedium["'][\s\S]*?<img[^>]+src=["']([^"']+)["']/i
+      );
+
+      if (!nameMatch) continue;
+      const profileUrl = nameMatch[1].trim();
+      const nickname = decodeHtmlEntitiesSimple(nameMatch[2].replace(/<[^>]+>/g, ''));
+      if (!nickname) continue;
+
+      let accountId = miniMatch ? Number(miniMatch[1]) : 0;
+      let steamId64 = '';
+      if (accountId > 0 && Number.isSafeInteger(accountId)) {
+        steamId64 = (STEAM_ID64_BASE + BigInt(accountId)).toString();
+      } else {
+        const directProfile = profileUrl.match(/\/profiles\/(\d{17})/i);
+        if (directProfile) {
+          steamId64 = directProfile[1];
+          accountId = Number(BigInt(steamId64) - STEAM_ID64_BASE);
+        }
+      }
+      if (!steamId64 || seenIds.has(steamId64)) continue;
+      seenIds.add(steamId64);
+
+      const infoBlockMatch = chunk.match(/<div class=["']searchPersonaInfo["']>([\s\S]*?)<\/div>/i);
+      let location: string | null = null;
+      if (infoBlockMatch) {
+        const afterBr = infoBlockMatch[1].split(/<br\s*\/?>/i).slice(1).join(' ');
+        const cleanedLoc = decodeHtmlEntitiesSimple(afterBr.replace(/<[^>]+>/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleanedLoc.length >= 2 && cleanedLoc.length <= 60) {
+          location = cleanedLoc;
+        }
+      }
+
+      rawCandidates.push({
+        steamId64,
+        accountId,
+        nickname,
+        avatarUrl: avatarMatch?.[1] ?? '',
+        profileUrl,
+        location,
+        steamLevel: null,
+        inGameName: null,
+        inGameAppId: null,
+        richPresence: null,
+        exactMatch: nickname.toLowerCase() === needleLower,
+      });
+    }
+
+    // Enrich top 6 candidates in parallel with live MiniProfile JSON (level + current game!)
+    const enrichCount = Math.min(6, rawCandidates.length);
+    const enrichResults = await Promise.allSettled(
+      rawCandidates.slice(0, enrichCount).map((c) => fetchSteamMiniProfile(c.accountId))
+    );
+    for (let i = 0; i < enrichCount; i++) {
+      const r = enrichResults[i];
+      if (r.status === 'fulfilled' && r.value) {
+        rawCandidates[i].steamLevel = r.value.level;
+        rawCandidates[i].inGameName = r.value.inGameName;
+        rawCandidates[i].inGameAppId = r.value.inGameAppId;
+        rawCandidates[i].richPresence = r.value.richPresence;
+      }
+    }
+
+    // Rank: exact match playing Rust -> exact match in any game -> playing Rust -> exact match -> higher level
+    rawCandidates.sort((a, b) => {
+      const score = (c: SteamSearchCandidate): number => {
+        let s = 0;
+        if (c.exactMatch) s += 100;
+        if (c.inGameAppId === '252490') s += 80;
+        else if (c.inGameName) s += 40;
+        if (c.steamLevel !== null) s += Math.min(c.steamLevel, 30) * 0.5;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+
+    return rawCandidates;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

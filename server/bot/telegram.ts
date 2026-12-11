@@ -256,6 +256,18 @@ export function formatLookupReportHtml(result: PlayerLookupResult): string {
     lines.push(`🎯 <b>CFTools DayZ ID:</b> <code>${escapeHtml(result.cftools.cftoolsId)}</code>`);
   }
 
+  if (result.steamCandidates && result.steamCandidates.length > 1) {
+    lines.push('');
+    lines.push(`👤 <b>Другие профили Steam по нику (${result.steamCandidates.length}):</b>`);
+    for (const c of result.steamCandidates.slice(0, 5)) {
+      const gameTag = c.inGameName ? ` · 🎮 ${escapeHtml(c.inGameName)}` : '';
+      const lvlTag = c.steamLevel !== null ? ` · LVL ${c.steamLevel}` : '';
+      lines.push(
+        `• <b>${escapeHtml(c.nickname)}</b>${lvlTag}${gameTag}\n  <code>/find ${c.steamId64}</code>`
+      );
+    }
+  }
+
   let output = lines.join('\n').trim();
   if (output.length > 3950) {
     output = output.slice(0, 3900) + '\n\n…часть списка сокращена (полные данные на сайте)';

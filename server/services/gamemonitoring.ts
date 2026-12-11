@@ -94,8 +94,17 @@ function mapGmServer(s: GmServerRaw): FreeGameServerItem | null {
   };
 }
 
+function stripClanTags(raw: string): string {
+  return raw
+    .replace(/^(\s*[\[\(\{<][^\]\)\}>]{1,14}[\]\)\}>]\s*)+/g, '')
+    .replace(/(\s*[\[\(\{<][^\]\)\}>]{1,14}[\]\)\}>]\s*)+$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
 /**
- * Exact or clan-tag/separator word-boundary match so searching "max" never falsely matches "maximus123".
+ * Exact, clan-tag-stripped, or word-boundary match so "[CLAN] Undone" matches "Undone"
+ * while avoiding false positives like "max" matching "maximus123".
  */
 function matchesPlayerNickname(candidateRaw: string, cleanTerms: string[]): {
   matched: boolean;
@@ -103,9 +112,14 @@ function matchesPlayerNickname(candidateRaw: string, cleanTerms: string[]): {
 } {
   const candidate = candidateRaw.trim().toLowerCase();
   if (!candidate) return { matched: false, exact: false };
+  const strippedCandidate = stripClanTags(candidate);
 
   for (const term of cleanTerms) {
     if (candidate === term) {
+      return { matched: true, exact: true };
+    }
+    const strippedTerm = stripClanTags(term);
+    if (strippedTerm.length >= 2 && strippedCandidate === strippedTerm) {
       return { matched: true, exact: true };
     }
   }
@@ -201,17 +215,19 @@ function isPlausibleLiveGmServer(srv: GmServerRaw): boolean {
 }
 
 async function getTopRustServers(): Promise<GmServerRaw[]> {
-  if (cachedTopRustServers && Date.now() - cachedTopRustServers.fetchedAt < 60_000) {
+  if (cachedTopRustServers && Date.now() - cachedTopRustServers.fetchedAt < 90_000) {
     return cachedTopRustServers.items;
   }
 
-  const [globalRes, ruRes] = await Promise.allSettled([
-    gmFetch('/servers?game=252490&sort=numplayers&limit=30'),
-    gmFetch('/servers?game=252490&country=RU&sort=numplayers&limit=20'),
+  const [globalP1, globalP2, ruRes, deRes] = await Promise.allSettled([
+    gmFetch('/servers?game=252490&sort=numplayers&limit=100'),
+    gmFetch('/servers?game=252490&sort=numplayers&limit=60&offset=100'),
+    gmFetch('/servers?game=252490&country=RU&sort=numplayers&limit=50'),
+    gmFetch('/servers?game=252490&country=DE&sort=numplayers&limit=35'),
   ]);
 
   const byId = new Map<number, GmServerRaw>();
-  for (const r of [ruRes, globalRes]) {
+  for (const r of [ruRes, deRes, globalP1, globalP2]) {
     if (r.status !== 'fulfilled' || !r.value.ok) continue;
     const json = (await r.value.json()) as { response?: { items?: GmServerRaw[] } };
     for (const srv of json.response?.items ?? []) {
@@ -228,49 +244,86 @@ async function getTopRustServers(): Promise<GmServerRaw[]> {
   return items;
 }
 
+let bgRotationCursor = 0;
+
 /**
- * Background indexer: pulls top populated Rust servers (Global + RU) and saves active
- * players into local trackerStore so players who recently logged off remain searchable.
+ * Background indexer: continuously rotates across top 160 Rust servers + top CS2 / DayZ / GMod
+ * servers and saves active players into local trackerStore (up to 40,000 sightings) so searches
+ * by nickname return instant hits even across thousands of players.
  */
 export async function indexTopRustServersInBackground(): Promise<number> {
-  const servers = await getTopRustServers();
-  const batch = servers.slice(0, 24);
-  const results = await Promise.allSettled(
-    batch.map(async (srv) => ({
-      srv,
-      players: await getGameMonitoringServerPlayers(String(srv.id)),
-    }))
-  );
+  const rustServers = await getTopRustServers();
+  const totalRust = rustServers.length;
+  const rustSliceSize = 48;
+  const start = totalRust > 0 ? bgRotationCursor % totalRust : 0;
+  bgRotationCursor += rustSliceSize;
+
+  const batch: GmServerRaw[] = [];
+  for (let i = 0; i < Math.min(rustSliceSize, totalRust); i++) {
+    batch.push(rustServers[(start + i) % totalRust]);
+  }
+
+  // Also grab top 12 populated DayZ / CS2 / Garry's Mod servers to broaden multi-game nickname index
+  const extraGames = await Promise.allSettled([
+    gmFetch('/servers?game=221100&sort=numplayers&limit=6'), // DayZ
+    gmFetch('/servers?game=730&sort=numplayers&limit=6'), // CS2
+    gmFetch('/servers?game=4000&sort=numplayers&limit=4'), // Garry's Mod
+  ]);
+  const seenBatchIds = new Set(batch.map((s) => s.id));
+  for (const r of extraGames) {
+    if (r.status !== 'fulfilled' || !r.value.ok) continue;
+    try {
+      const json = (await r.value.json()) as { response?: { items?: GmServerRaw[] } };
+      for (const srv of json.response?.items ?? []) {
+        if (isPlausibleLiveGmServer(srv) && !seenBatchIds.has(srv.id)) {
+          seenBatchIds.add(srv.id);
+          batch.push(srv);
+        }
+      }
+    } catch {
+      // Ignore extra game parse errors
+    }
+  }
 
   const sightings: SightingEntry[] = [];
-  for (const r of results) {
-    if (r.status !== 'fulfilled') continue;
-    const { srv, players } = r.value;
-    const mapped = mapGmServer(srv);
-    if (!mapped) continue;
+  for (let i = 0; i < batch.length; i += 12) {
+    const chunk = batch.slice(i, i + 12);
+    const results = await Promise.allSettled(
+      chunk.map(async (srv) => ({
+        srv,
+        players: await getGameMonitoringServerPlayers(String(srv.id)),
+      }))
+    );
 
-    for (const p of players) {
-      const pName = (p.name ?? '').trim();
-      if (!pName) continue;
-      const lastOnlineMs =
-        typeof p.last_online === 'number' && p.last_online > 1_000_000_000
-          ? Math.min(p.last_online * 1000, Date.now())
-          : Date.now();
-      sightings.push({
-        id: `${pName.toLowerCase()}@${mapped.ip}:${mapped.queryPort}`,
-        nickname: pName,
-        steamId64: null,
-        serverIp: mapped.ip,
-        serverPort: mapped.queryPort,
-        serverName: mapped.name,
-        game: mapped.game,
-        map: mapped.map,
-        durationSeconds:
-          typeof p.last_session_time === 'number' && p.last_session_time > 0
-            ? p.last_session_time
-            : 0,
-        lastSeenAt: new Date(lastOnlineMs).toISOString(),
-      });
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      const { srv, players } = r.value;
+      const mapped = mapGmServer(srv);
+      if (!mapped) continue;
+
+      for (const p of players) {
+        const pName = (p.name ?? '').trim();
+        if (!pName) continue;
+        const lastOnlineMs =
+          typeof p.last_online === 'number' && p.last_online > 1_000_000_000
+            ? Math.min(p.last_online * 1000, Date.now())
+            : Date.now();
+        sightings.push({
+          id: `${pName.toLowerCase()}@${mapped.ip}:${mapped.queryPort}`,
+          nickname: pName,
+          steamId64: null,
+          serverIp: mapped.ip,
+          serverPort: mapped.queryPort,
+          serverName: mapped.name,
+          game: mapped.game,
+          map: mapped.map,
+          durationSeconds:
+            typeof p.last_session_time === 'number' && p.last_session_time > 0
+              ? p.last_session_time
+              : 0,
+          lastSeenAt: new Date(lastOnlineMs).toISOString(),
+        });
+      }
     }
   }
 
@@ -317,12 +370,12 @@ export async function lookupPlayerOnGameMonitoring(
 
     if (!gameHintAppId || gameHintAppId === 252490) {
       const rustServers = await getTopRustServers();
-      for (const s of rustServers.slice(0, 30)) {
+      for (const s of rustServers.slice(0, 60)) {
         candidateById.set(s.id, s);
       }
     } else {
       const res = await gmFetch(
-        `/servers?game=${gameHintAppId}&sort=numplayers&limit=12`
+        `/servers?game=${gameHintAppId}&sort=numplayers&limit=25`
       );
       if (res.ok) {
         const json = (await res.json()) as { response?: { items?: GmServerRaw[] } };
@@ -349,8 +402,8 @@ export async function lookupPlayerOnGameMonitoring(
     let totalPlayersScanned = 0;
     const nowMs = Date.now();
 
-    for (let i = 0; i < candidates.length; i += 10) {
-      const slice = candidates.slice(i, i + 10);
+    for (let i = 0; i < candidates.length; i += 15) {
+      const slice = candidates.slice(i, i + 15);
       const rosterChecks = await Promise.allSettled(
         slice.map(async (srv) => ({
           srv,

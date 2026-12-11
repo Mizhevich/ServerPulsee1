@@ -607,10 +607,10 @@ app.get('/api/status', async (req, res) => {
 
     // Configured ADMIN_KEY environment variable always overrides fallback admin credentials
     const envAdminKey = process.env.ADMIN_KEY?.trim();
-    const adminAliases = new Set(['flade2', 'admin', 'flade_admin', 'mizhevich', 'undone655@gmail.com', 'migosasha97@gmail.com']);
+    const adminAliases = new Set(['undone', 'admin', 'flade2', 'undone655@gmail.com', 'migosasha97@gmail.com']);
     if (envAdminKey && adminAliases.has(login.toLowerCase()) && timingSafeStringMatch(password, envAdminKey)) {
       const token = createSignedSessionToken({
-        uid: 'owner_flade2',
+        uid: 'owner_undone',
         role: 'admin',
         username: login,
       });
@@ -620,9 +620,9 @@ app.get('/api/status', async (req, res) => {
         adminToken: token,
         isAdmin: true,
         account: {
-          uid: 'owner_flade2',
-          username: login,
-          displayName: 'Flade2 (Админ)',
+          uid: 'owner_undone',
+          username: 'Undone',
+          displayName: 'Undone (Админ)',
           email: 'undone655@gmail.com',
           role: 'admin',
           steamId64: '',
@@ -712,19 +712,19 @@ app.get('/api/status', async (req, res) => {
 
     // Option 2: Server-configured ADMIN_KEY override
     const envAdminKey = process.env.ADMIN_KEY?.trim();
-    const validAdminAliases = new Set(['', 'flade2', 'admin', 'flade_admin', 'mizhevich', 'undone655@gmail.com', 'migosasha97@gmail.com']);
+    const validAdminAliases = new Set(['', 'undone', 'admin', 'flade2', 'undone655@gmail.com', 'migosasha97@gmail.com']);
     if (envAdminKey && validAdminAliases.has(login.toLowerCase()) && timingSafeStringMatch(password, envAdminKey)) {
       const token = createSignedSessionToken({
-        uid: 'owner_flade2',
+        uid: 'owner_undone',
         role: 'admin',
-        username: login || 'Flade2',
+        username: login || 'Undone',
       });
       res.json({
         ok: true,
         adminToken: token,
         ownerProfile: {
-          uid: 'owner_flade2',
-          displayName: 'Flade2 (Владелец)',
+          uid: 'owner_undone',
+          displayName: 'Undone (Владелец)',
           email: 'undone655@gmail.com',
           syncToken: 'owner_flade2_master_sync_token',
         },

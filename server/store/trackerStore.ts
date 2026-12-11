@@ -64,7 +64,7 @@ interface TrackerStoreData {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'tracker-store.json');
-const MAX_SIGHTINGS = 15000;
+const MAX_SIGHTINGS = 40000;
 
 const DEFAULT_STORE: TrackerStoreData = {
   monitoredServers: [],
@@ -210,12 +210,21 @@ export function recordPlayerSightings(newSightings: SightingEntry[]): void {
   persistStore();
 }
 
+function stripClanTags(raw: string): string {
+  return raw
+    .replace(/^(\s*[\[\(\{<][^\]\)\}>]{1,14}[\]\)\}>]\s*)+/g, '')
+    .replace(/(\s*[\[\(\{<][^\]\)\}>]{1,14}[\]\)\}>]\s*)+$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
 export function searchLocalSightings(
   nickname: string | null,
   steamId64: string | null
 ): SightingEntry[] {
   const store = ensureStoreLoaded();
   const needle = nickname?.trim().toLowerCase() ?? '';
+  const cleanNeedle = needle ? stripClanTags(needle) : '';
   const matches: SightingEntry[] = [];
 
   for (const s of store.sightings) {
@@ -225,7 +234,8 @@ export function searchLocalSightings(
     }
     if (needle && needle.length >= 2) {
       const lower = s.nickname.toLowerCase();
-      if (lower === needle) {
+      const cleanCandidate = stripClanTags(lower);
+      if (lower === needle || (cleanNeedle.length >= 2 && cleanCandidate === cleanNeedle)) {
         matches.push(s);
         continue;
       }

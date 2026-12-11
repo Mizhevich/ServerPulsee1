@@ -71,7 +71,7 @@ export function AccountView({
   const [userPasswordInput, setUserPasswordInput] = useState('');
   const [userDisplayNameInput, setUserDisplayNameInput] = useState('');
 
-  const [ownerLoginInput, setOwnerLoginInput] = useState('Flade2');
+  const [ownerLoginInput, setOwnerLoginInput] = useState('Undone');
   const [ownerKeyInput, setOwnerKeyInput] = useState('');
   const [ownerEmailInput, setOwnerEmailInput] = useState('undone655@gmail.com');
 
@@ -579,7 +579,7 @@ export function AccountView({
                 required
                 value={ownerLoginInput}
                 onChange={(e) => setOwnerLoginInput(e.target.value)}
-                placeholder="Flade2"
+                placeholder="Undone"
                 className="w-full h-10 px-3.5 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               />
             </div>

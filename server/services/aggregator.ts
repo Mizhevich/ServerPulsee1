@@ -6,6 +6,7 @@ import type {
   ServerGeoInfo,
   ServerSessionRecord,
   SteamProfileInfo,
+  SteamSearchCandidate,
 } from '../../src/types/tracker.ts';
 import { recordLookupEvent, searchLocalSightings } from '../store/trackerStore.ts';
 import { queryA2SServer } from './a2s.ts';
@@ -19,6 +20,7 @@ import {
   getSteamServersAtAddress,
   lookupSteamProfile,
   resolveVanityToSteamId64,
+  searchSteamProfilesByNickname,
 } from './steam.ts';
 import {
   parsePlayerInput,
@@ -173,8 +175,10 @@ export async function runMultiApiPlayerLookup(
     };
   }
 
-  // Step 1: Resolve SteamID64 if vanity URL or alphanumeric nickname
+  // Step 1: Resolve SteamID64 via Vanity URL AND live Steam Community Nickname Search
   let steamId64 = parsed.steamId64;
+  let steamCandidates: SteamSearchCandidate[] = [];
+
   if (!steamId64 && parsed.vanityName) {
     steamId64 = (await resolveVanityToSteamId64(parsed.vanityName)) ?? undefined;
     if (steamId64) {
@@ -185,14 +189,51 @@ export async function runMultiApiPlayerLookup(
     } else {
       warnings.push(`Не удалось разрешить Steam vanity URL «${parsed.vanityName}».`);
     }
-  } else if (!steamId64 && parsed.nickname && /^[a-zA-Z0-9_-]{3,32}$/.test(parsed.nickname)) {
-    const maybeId = await resolveVanityToSteamId64(parsed.nickname);
-    if (maybeId) {
-      steamId64 = maybeId;
-      parsed.steamId64 = maybeId;
-      parsed.steamId2 = steamId64ToSteamId2(maybeId);
-      parsed.steamId3 = steamId64ToSteamId3(maybeId);
-      parsed.accountId = steamId64ToAccountId(maybeId);
+  } else if (!steamId64 && parsed.nickname && parsed.nickname.trim().length >= 2) {
+    const nickSearchStart = Date.now();
+    const vanityCandidatePromise = /^[a-zA-Z0-9_-]{3,32}$/.test(parsed.nickname)
+      ? resolveVanityToSteamId64(parsed.nickname)
+      : Promise.resolve(null);
+    const communitySearchPromise = searchSteamProfilesByNickname(parsed.nickname, 10);
+
+    const [vanityId, foundCandidates] = await Promise.all([
+      vanityCandidatePromise,
+      communitySearchPromise,
+    ]);
+
+    steamCandidates = foundCandidates;
+
+    if (steamCandidates.length > 0) {
+      const inGameCount = steamCandidates.filter((c) => Boolean(c.inGameName)).length;
+      sources.push({
+        id: 'steam',
+        name: 'Steam Community Поиск по нику (Бесплатно)',
+        status: 'ok',
+        configured: true,
+        latencyMs: Date.now() - nickSearchStart,
+        summary: `Найдено профилей Steam: ${steamCandidates.length}${
+          inGameCount > 0 ? ` (в игре сейчас: ${inGameCount})` : ''
+        }`,
+      });
+    }
+
+    // Prefer exact nickname match currently in-game -> exact nickname match -> any in-game candidate -> vanity match -> top candidate
+    const activeExactCandidate = steamCandidates.find((c) => c.exactMatch && c.inGameName);
+    const exactCandidate = steamCandidates.find((c) => c.exactMatch);
+    const activeAnyCandidate = steamCandidates.find((c) => Boolean(c.inGameName));
+    const chosenId =
+      activeExactCandidate?.steamId64 ??
+      exactCandidate?.steamId64 ??
+      activeAnyCandidate?.steamId64 ??
+      vanityId ??
+      steamCandidates[0]?.steamId64;
+
+    if (chosenId) {
+      steamId64 = chosenId;
+      parsed.steamId64 = chosenId;
+      parsed.steamId2 = steamId64ToSteamId2(chosenId);
+      parsed.steamId3 = steamId64ToSteamId3(chosenId);
+      parsed.accountId = steamId64ToAccountId(chosenId);
     }
   }
 
@@ -215,14 +256,14 @@ export async function runMultiApiPlayerLookup(
             : 'История смены ников скрыта или пуста',
       });
     }
-  } else {
+  } else if (steamCandidates.length === 0) {
     sources.push({
       id: 'steam',
       name: 'Steam XML + MiniProfile',
       status: 'not_found',
       configured: true,
       latencyMs: 0,
-      summary: 'Поиск по нику — SteamID64 не указан',
+      summary: 'Профили Steam с таким ником не найдены — выполнен поиск напрямую по серверам',
     });
   }
 
@@ -565,6 +606,7 @@ export async function runMultiApiPlayerLookup(
     parsed,
     queriedAt: new Date().toISOString(),
     steam: steamProfile,
+    steamCandidates,
     currentServer,
     serverGeo,
     sessions,
